@@ -1,0 +1,28 @@
+name: Publish plugin
+on:
+  push:
+    tags: ['plugin-v*']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: git merge-base --is-ancestor HEAD origin/main
+      - run: npm test
+      - name: Pack and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/plugin"
+          mkdir "$out"
+          node scripts/build-plugin-release.mjs "$GITHUB_REF_NAME" "$out"
+          gh release create "$GITHUB_REF_NAME" "$out/"* --verify-tag --generate-notes

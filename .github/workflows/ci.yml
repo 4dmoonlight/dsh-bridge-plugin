@@ -1,0 +1,32 @@
+name: Plugin CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        node: [22, 24]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+      - name: Verify release package
+        run: |
+          version=$(node -p "require('./package.json').version")
+          node scripts/build-plugin-release.mjs "plugin-v$version" "$RUNNER_TEMP"
+  macos:
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify macOS VPN sockets and routing
+        run: node --test test/system-vpn-*.test.js test/vpn*.test.js
