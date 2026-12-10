@@ -1,7 +1,7 @@
 {
   "name": "dsh-cross-device",
-  "version": "0.4.4",
-  "description": "通过 Google 账号同步跨设备连接配置，打开原版 DSH Web，生成 AI-HUB 配对二维码",
+  "version": "0.4.5",
+  "description": "通过 Google 账号同步跨设备连接配置，打开原版 DSH Web",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -10,12 +10,8 @@
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
-    "./mobile": "./lib/mobile.js",
     "./client": "./lib/client.js",
     "./package.json": "./package.json"
-  },
-  "dependencies": {
-    "ai-hub-mobile-runtime": "npm:dsh-mobile-plugin@0.5.164"
   },
   "files": [
     "lib/**/*.js",
@@ -36,12 +32,5 @@
         "@deepseek-ai/dsh-client-ui-renderer"
       ]
     }
-  },
-  "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-client-locale": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-settings": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "3.19.0"
   }
 }

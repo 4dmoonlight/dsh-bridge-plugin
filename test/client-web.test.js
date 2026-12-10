@@ -14,7 +14,6 @@ const entryHost = '11111111111111111111111111111111.dsh-relay.localhost'
 const entryRoot = 'http://' + entryHost + ':59182/dsh-relay-enter'
 const entry = entryRoot + '#' + entrySecret
 const googleStart = '/web/google/start'
-const mobilePaths = ['/api/relay/status', '/api/relay/pairing', '/api/relay/toggle', '/api/relay/addresses', '/api/relay/config']
 const googleEndpoint = 'https://accounts.google.com/o/oauth2/v2/auth'
 const googleAuthorization = googleEndpoint + '?' + new URLSearchParams({
   client_id: 'bridge.apps.googleusercontent.com', response_type: 'code', scope: 'openid email profile',
@@ -109,7 +108,7 @@ function mount(t, route, options = {}) {
     assert.equal(listeners.size, 0)
     for (const { url, path, init, body } of requests) {
       const targetUpdate = url === targetCheck || url === targetInstall
-      if (!targetUpdate && url !== contextUrl && !mobilePaths.includes(url)) assert.match(url, /^\/api\/cross-device\/web\/(?:status|settings|open|revoke|vpn(?:\/(?:detail|save))?|update\/(?:check|install)|google\/start)$/)
+      if (!targetUpdate && url !== contextUrl) assert.match(url, /^\/api\/cross-device\/web\/(?:status|settings|open|revoke|vpn(?:\/(?:detail|save))?|update\/(?:check|install)|google\/start)$/)
       if (targetUpdate) assert.equal(init.method, 'POST')
       assert.equal(init.headers['x-cross-device'], '1')
       assert.equal(init.mode, 'same-origin')
@@ -339,7 +338,7 @@ test('Google login reserves an isolated tab on click and confirms via local stat
   assert.equal(input(primary, hubLabel), undefined)
   assert.equal(google(primary).props.disabled, false)
   assert.equal(nodes(tree, 'iframe').length, 0)
-  assert.ok(button(tree, '生成 AI-HUB 配对码'))
+  assert.equal(button(tree, '生成 AI-HUB 配对码'), undefined)
   assert.deepEqual(panel.requests.map((req) => req.path), ['/web/status'])
   const click = google(primary).props.onClick
   click()
@@ -653,100 +652,6 @@ test('the account route changes through settings and the old local controls are 
   tree = await panel.settle()
   assert.equal(nodes(tree, 'select')[0].props.value, 'hub')
   assert.equal(nodes(tree, 'select').find(s => s.props['aria-label']?.endsWith(' 的 VPN 配置')).props.disabled, true)
-})
-
-test('AI-HUB requests the native multi-route QR and enables phone access only on confirmation', async t => {
-  let enabled = false, missing = false
-  const mobile = []
-  const panel = mount(t, ({ url, body }) => {
-    if (!url.startsWith('/api/relay/')) return signedOut()
-    mobile.push(url)
-    if (url === '/api/relay/status') return { enabled, pairingPolicy: 'code' }
-    if (url === '/api/relay/toggle') {
-      assert.deepEqual(body, { enabled: true })
-      enabled = true
-      return { enabled }
-    }
-    assert.equal(url, '/api/relay/pairing')
-    if (missing) return { http: 404 }
-    assert.equal(enabled, true)
-    return { ok: true, svg: '<svg></svg>', pairingCode: 'unused-fixture-code' }
-  })
-  panel.render()
-  let tree = await panel.settle()
-  assert.equal(input(tree, '手动直连地址'), undefined)
-  assert.deepEqual(mobile, [])
-  button(tree, '生成 AI-HUB 配对码').props.onClick()
-  tree = await panel.settle()
-  assert.equal(enabled, false)
-  button(tree, '启用手机连接并生成 AI-HUB 配对码').props.onClick()
-  tree = await panel.settle()
-  assert.equal(decodeURIComponent(nodes(tree, 'img')[0].props.src.split(',')[1]), '<svg></svg>')
-  assert.doesNotMatch(JSON.stringify(tree), /unused-fixture-code|dangerouslySetInnerHTML/)
-  assert.deepEqual(mobile, ['/api/relay/status', '/api/relay/toggle', '/api/relay/pairing'])
-  button(tree, '收起二维码').props.onClick()
-  assert.equal(nodes(panel.render(), 'img').length, 0)
-  missing = true
-  button(panel.render(), '生成 AI-HUB 配对码').props.onClick()
-  tree = await panel.settle()
-  assert.equal(nodes(tree, 'img').length, 0)
-  assert.match(text(tree), /手机配对服务未就绪/)
-})
-
-test('pairing respects the binding policy and uses available routes while FRP is off', async t => {
-  let policy = 'deny'
-  const snapshots = []
-  const panel = mount(t, ({ url }) => {
-    if (url === '/api/relay/status') return { enabled: true, pairingPolicy: policy, pairingCode: 'secret',
-      frp: { configPresent: true, enabled: false, running: false, remoteAddress: 'private.example:6000' } }
-    if (url === '/api/relay/pairing') return { ok: true, svg: '<svg></svg>' }
-    return signedOut()
-  }, { console: { info: (label, fields) => snapshots.push(JSON.parse(JSON.stringify([label, fields]))) } })
-  const mobileRequests = () => panel.requests.map(req => req.url).filter(url => url.startsWith('/api/relay/'))
-  panel.render()
-  button(await panel.settle(), '生成 AI-HUB 配对码').props.onClick()
-  let tree = await panel.settle()
-  assert.match(text(tree), /当前设置禁止新手机配对/)
-  assert.equal(nodes(tree, 'img').length, 0)
-  assert.deepEqual(mobileRequests(), ['/api/relay/status'])
-  assert.deepEqual(snapshots, [['[dsh-cross-device] mobile.pairing_status', {
-    enabled: true, pairing_denied: true, frp_configured: true, frp_enabled: false, frp_running: false, frp_address_reported: true,
-  }]])
-
-  policy = 'code'
-  button(tree, '生成 AI-HUB 配对码').props.onClick()
-  tree = await panel.settle()
-  assert.equal(nodes(tree, 'img').length, 1)
-  assert.deepEqual(mobileRequests(), ['/api/relay/status', '/api/relay/status', '/api/relay/pairing'])
-})
-
-test('FRP management is visible before expanding the manual address settings', async t => {
-  let manual = 'https://phone.example.test'
-  const panel = mount(t, ({ url, init, body }) => {
-    if (url === '/api/relay/addresses') return { ok: true, manual }
-    if (url === '/api/relay/config') {
-      assert.equal(init.method, 'POST')
-      assert.deepEqual(body, { manualLanUrl: 'https://new.example.test' })
-      manual = body.manualLanUrl
-      return { enabled: true }
-    }
-    return signedOut()
-  })
-  panel.render()
-  let tree = await panel.settle()
-  const phone = () => nodes(tree, 'section').find(n => n.props['aria-label'] === 'AI-HUB 手机配对')
-  assert.ok(nodes(phone(), 'a').some(link => link.props.href === '/api/relay/panel'))
-  assert.match(text(phone()), /FRP 设置在「自定义网络」中/)
-  button(phone(), '高级设置').props.onClick()
-  tree = await panel.settle()
-  assert.equal(input(phone(), '手动直连地址').props.value, manual)
-  assert.equal(panel.requests.some(r => r.init.method === 'POST'), false)
-  input(phone(), '手动直连地址').props.onChange({ target: { value: 'https://new.example.test/' } })
-  tree = panel.render()
-  nodes(phone(), 'form')[0].props.onSubmit({ preventDefault() {} })
-  tree = await panel.settle()
-  assert.equal(input(phone(), '手动直连地址').props.value, 'https://new.example.test')
-  assert.equal(button(phone(), '用已配置线路生成二维码'), undefined)
 })
 
 test('a newer plugin prompts before installation, offers a manual link, and can be dismissed and reopened', async t => {

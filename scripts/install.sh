@@ -3,7 +3,6 @@
 #
 #   ./scripts/install.sh                        # 装进 web profile
 #   DSH_PROFILE=desktop ./scripts/install.sh    # 装进别的 profile
-#   ./scripts/install.sh --replace-mobile       # 接管已安装的 AI-HUB 手机插件
 #   ./scripts/install.sh --uninstall            # 卸载
 #
 # 为什么不再"拷贝进 node_modules":拷贝进去的包对 pnpm 是多余包,任何一次
@@ -19,7 +18,6 @@ PROFILES_ROOT="$DSH_HOME_DIR/profiles"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
 case "${1:-}" in
-  --replace-mobile) MODE="replace-mobile" ;;
   --uninstall) MODE="uninstall" ;;
   -h|--help)   MODE="help" ;;
   "")          MODE="install" ;;
@@ -86,14 +84,13 @@ const { join } = require('node:path')
 const req = createRequire(join(process.argv[2], 'package.json'))
 const bundles = req('./package.json').dsh?.profile?.bundles || []
 if (bundles.filter(name => name === 'dsh-cross-device').length !== 1) process.exit(1)
-req.resolve('dsh-cross-device/mobile')
+req.resolve('dsh-cross-device')
 JS
   # Electron owns desktop config composition; CLI --dump-config rejects it.
   if [ "$PROFILE_NAME" != desktop ]; then
     "$DSH_CLI" --profile "$PROFILE_NAME" --dump-config | awk '
       $1 == "name:" && $2 == "dsh-cross-device" { bridge++ }
-      $1 == "name:" && $2 == "dsh-cross-device/mobile" { mobile++ }
-      END { exit !(bridge == 1 && mobile == 1) }'
+      END { exit !(bridge == 1) }'
   fi
 }
 
@@ -101,16 +98,6 @@ JS
 install_plugin() {
   require_profile
   step "安装 $PKG_NAME -> $PROFILE_DIR"
-  # pnpm does not install transitive packages for a link: dependency.
-  # Keep the package lock and platform-specific transport binaries in the clone.
-  ( cd "$SRC" && npm ci --include=dev --include=optional --ignore-scripts --no-audit --no-fund )
-  ( cd "$SRC" && node --input-type=module <<'JS'
-const base = import.meta.resolve('ai-hub-mobile-runtime/package.json')
-await import(new URL('lib/impl.js', base))
-await import(new URL('lib/shell/transport-host.js', base))
-JS
-  )
-
   # 旧版脚本会留下真实目录,pnpm 无法用软链覆盖它
   local dest="$PROFILE_DIR/node_modules/$PKG_NAME"
   if [ -e "$dest" ] && [ ! -L "$dest" ]; then
@@ -124,17 +111,6 @@ JS
 
   step "校验"
   verify_mount
-  if [ "$MODE" = "replace-mobile" ] && node -e '
-    const p = require(process.argv[1])
-    process.exit(p.dependencies?.["dsh-mobile-plugin"] || p.dsh?.profile?.bundles?.includes("dsh-mobile-plugin") ? 0 : 1)
-  ' "$PROFILE_DIR/package.json"; then
-    ( cd "$PROFILE_DIR" && "$DSH_CLI" plugin --profile "$PROFILE_NAME" remove dsh-mobile-plugin )
-    verify_mount
-    node -e '
-      const p = require(process.argv[1])
-      if (p.dependencies?.["dsh-mobile-plugin"] || p.dsh?.profile?.bundles?.includes("dsh-mobile-plugin")) process.exit(1)
-    ' "$PROFILE_DIR/package.json"
-  fi
   log "插件软链到 ${SRC}。更新克隆后请重新运行安装脚本并重启 DSH。"
 }
 
@@ -153,13 +129,13 @@ uninstall_plugin() {
 
 case "$MODE" in
   help) usage; exit 0 ;;
-  install|replace-mobile)
+  install)
     install_plugin
     cat <<'EOF'
 
 完成。重启 DSH 后:
   1. 刷新页面,侧边栏出现 ⇄ 图标
-  2. 手机使用「AI-HUB 手机配对」扫码，两台 Mac 使用「Google 登录」
+  2. 在两台 Mac 上使用同一 Google 账号登录「跨设备」
 EOF
     ;;
   uninstall) uninstall_plugin ;;

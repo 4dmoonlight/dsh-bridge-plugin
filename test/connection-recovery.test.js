@@ -3,14 +3,11 @@ import { test } from 'node:test'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createServer } from 'node:http'
-import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { selectCarrier } from '../lib/paired-transport.js'
 import { signEndpoint, verifiedEndpoint, mergeEndpoint } from '../lib/device-pair.js'
 import { createRelayCertificate } from '../lib/relay-transport.js'
 import { connectionLog, connectionId } from '../lib/connection-log.js'
-import { observeMobileConnections } from '../lib/mobile-connection-log.js'
 import { stateReader } from '../lib/state-reader.js'
 
 test('prefer FRP but admit only one path when a slow FRP and a ready Hub overlap', async () => {
@@ -77,38 +74,6 @@ test('local logs rotate, correlate both ends and ignore non-allowlisted detail',
     assert.ok(!data.includes(secret))
     for (const line of data.trim().split('\n')) assert.equal(JSON.parse(line).connection_id, connectionId(secret))
   }
-})
-
-test('mobile diagnostics log only selected HTTP outcomes on this listener and stop on unload', async t => {
-  const host = '127.0.0.1'
-  async function listen() {
-    const server = createServer((req, res) => {
-      if (req.url === '/api/relay/pairing?abort') return res.destroy()
-      res.writeHead(req.method === 'POST' ? 403 : 200).end('private-response')
-    })
-    server.listen(0, host)
-    await once(server, 'listening')
-    t.after(() => server.close())
-    return server.address().port
-  }
-  const port = await listen(), otherPort = await listen()
-  const rows = []
-  const stop = observeMobileConnections({ host, port }, (event, fields) => rows.push({ event, ...fields }))
-  t.after(stop)
-  const origin = 'http://' + host + ':' + port
-  await fetch(origin + '/api/relay/status')
-  await fetch(origin + '/api/mobile/v1/sessions')
-  await fetch('http://' + host + ':' + otherPort + '/api/relay/pairing')
-  await fetch(origin + '/api/relay/frp/import?token=private-token', {
-    method: 'POST', headers: { authorization: 'private-credential' }, body: 'private-config',
-  })
-  await assert.rejects(fetch(origin + '/api/relay/pairing?abort'))
-  stop()
-  await fetch(origin + '/api/relay/pairing')
-  assert.deepEqual(rows.map(({ elapsed, ...rest }) => rest), [
-    { event: 'mobile.frp_import', status: 403 }, { event: 'mobile.qr', reason: 'closed' },
-  ])
-  assert.ok(rows.every(row => Number.isFinite(row.elapsed) && row.elapsed >= 0))
 })
 
 test('state reader recovers from missing rows and cannot restore an old identity or a late cursor', async () => {
