@@ -758,14 +758,14 @@ test('version status distinguishes a missing release, a failed check, and a stal
 test('portal and unknown routes cannot mutate the target and local install still needs loopback', async t => {
   const update = { current: '0.4.1', latest: '0.5.0', available: '0.5.0', tag: 'plugin-v1.0.0', can_install: true }
   const portal = 'https://' + 'a'.repeat(32) + '.example.test'
-  for (const [origin, route] of [[portal, 'portal'], [portal, 'hub'], [new URL(entry).origin, 'unknown']]) {
+  for (const [origin, route] of [[portal, 'portal'], [portal, 'hub'], [new URL(entry).origin, 'unknown'], [new URL(entry).origin, 'hub']]) {
     const panel = mount(t, ({ url }) => {
       assert.equal(url, contextUrl)
-      return { view: 'remote', route, plugin_update: update }
+      return { view: 'remote', route, plugin_update: { ...update, read_only: true } }
     }, { origin })
     panel.render()
     const tree = await panel.settle()
-    assert.match(text(tree), /受控 Mac 的跨设备插件.*最新发布版本：0\.5\.0/)
+    assert.match(text(tree), /受控 Mac 的跨设备插件.*当前运行版本：0\.4\.1.*最新发布版本：0\.5\.0/)
     assert.equal(nodes(tree, 'button').length, 0)
   }
   const local = mount(t, ({ path }) => { assert.equal(path, '/web/status'); return signedOut({ plugin_update: update }) })

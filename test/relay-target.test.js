@@ -244,7 +244,7 @@ test('a certificate-paired view checks and installs the confirmed version on its
 
 test('update commands require paired admission, their own cookie, same origin and an exact bounded body', { timeout: 10_000 }, async t => {
   const calls = []
-  const f = await setup(t, { snapshot: () => ({ current: '1.0.0' }),
+  const f = await setup(t, { snapshot: () => ({ current: '1.0.0', latest: '1.1.0', can_install: true }),
     check: () => calls.push('check'), upgrade: () => calls.push('install') })
   const lease = createLease()
   const otherCookie = await redeem(f, createLease())
@@ -256,7 +256,8 @@ test('update commands require paired admission, their own cookie, same origin an
   for (const [route, paired] of [['hub', false], ['frp', false], ['portal', false], ['portal', true], [undefined, true]]) {
     const context = await f.request(lease, 'GET', CONTEXT, { route, paired, headers })
     assert.equal(context.status, 200)
-    assert.equal(Object.hasOwn(JSON.parse(context.raw.split('\r\n\r\n')[1]), 'plugin_update'), false)
+    assert.deepEqual(JSON.parse(context.raw.split('\r\n\r\n')[1]).plugin_update,
+      { current: '1.0.0', latest: '1.1.0', read_only: true })
     assert.equal((await command(CHECK, '{}', { route, paired })).status, 404)
   }
   for (const change of [{ Cookie: null }, { Cookie: otherCookie }]) {
