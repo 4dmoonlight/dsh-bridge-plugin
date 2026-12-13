@@ -1,6 +1,6 @@
 {
   "name": "dsh-cross-device",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "通过 Google 账号同步跨设备连接配置，打开原版 DSH Web",
   "license": "MIT",
   "type": "module",

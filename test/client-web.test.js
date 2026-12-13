@@ -795,3 +795,11 @@ test('portal and unknown routes cannot mutate the target and local install still
   assert.equal(button(tree, '一键升级'), undefined)
   assert.match(text(tree), /在本机回环地址打开 DSH/)
 })
+
+test('an online peer without pairing explains why Web cannot open', async t => {
+  const panel = mount(t, () => status({ devices: [{ ...peer, paired: false }] }))
+  panel.render()
+  const tree = await panel.settle()
+  assert.equal(open(tree).props.disabled, true)
+  assert.match(text(nodes(tree, 'li')[0]), /尚未配对/)
+})
