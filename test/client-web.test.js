@@ -134,7 +134,7 @@ function mount(t, route, options = {}) {
   }
 }
 
-const text = (node) => node && typeof node === 'object' ? node.children.map(text).join('') : typeof node === 'string' ? node : ''
+const text = (node) => node?.type === 'style' ? '' : node && typeof node === 'object' ? node.children.map(text).join('') : typeof node === 'string' ? node : ''
 const nodes = (tree, type) => tree && typeof tree === 'object' ? [...(tree.type === type ? [tree] : []), ...tree.children.flatMap((child) => nodes(child, type))] : []
 const navigationLinks = tree => nodes(tree, 'a').filter(link => link.props.href !== '/api/relay/panel')
 const button = (tree, label) => nodes(tree, 'button').find((node) => text(node) === label || node.props['aria-label'] === label)
@@ -211,7 +211,10 @@ test('shows only same-account Web presence and handles polling, focus, and retry
   }))
   let tree = await panel.settle()
   assert.doesNotMatch(JSON.stringify(tree), /hidden-/)
-  assert.deepEqual(nodes(tree, 'li').map((row) => text(row.children[0])), ['远程设备在线不使用 VPN', '离线设备离线不使用 VPN', '未开设备在线不使用 VPN远程连接未就绪'])
+  assert.match(text(tree), /2 \/ 3 在线/)
+  assert.deepEqual(nodes(tree, 'li').map(text), ['远程设备在线打开 Web', '离线设备离线打开 Web', '未开设备在线远程连接未就绪打开 Web'])
+  assert.equal(nodes(tree, 'select').length, 0) // No VPN profiles or account route settings.
+  assert.equal(button(tree, '撤销设备'), undefined)
   assert.deepEqual(nodes(tree, 'li').map((row) => button(row, '打开 Web').props.disabled), [false, true, true])
   for (const row of nodes(tree, 'li').slice(1)) button(row, '打开 Web').props.onClick()
   assert.deepEqual(panel.requests.map((req) => req.path), ['/web/status'])
@@ -515,8 +518,8 @@ test('explains unavailable targets and relay failures without echoing server dat
   }
 })
 
-test('enrolled same-account Mac offers one-click Web access and account-wide revocation', async t => {
-  let revoked = false
+test('enrolled Mac keeps Web access visible and requires confirmation inside more actions for revocation', async t => {
+  let revoked = false, confirmed = false
   const panel = mount(t, ({ path, body }) => {
     if (path === '/web/revoke') {
       assert.deepEqual(body, { device_id: peer.device_id })
@@ -524,15 +527,32 @@ test('enrolled same-account Mac offers one-click Web access and account-wide rev
       return { ok: true }
     }
     return status({ devices: revoked ? [] : [{ ...peer, paired: true, account_device: true, enrolled_at: Date.now() }] })
-  }, { confirm: () => true })
+  }, { confirm: message => {
+    assert.match(message, /远程设备.*断开它的所有连接/)
+    return confirmed
+  } })
   panel.render()
   const tree = await panel.settle()
   const [row] = nodes(tree, 'li')
   assert.equal(open(tree).props.disabled, false)
   assert.match(text(row), /新加入的设备/)
   assert.equal(button(row, '导入配对卡'), undefined)
-  button(row, '撤销设备').props.onClick()
-  assert.equal(nodes(await panel.settle(), 'li').length, 0)
+  const [more] = nodes(row, 'details')
+  assert.equal(nodes(more, 'summary')[0].props['aria-label'], '远程设备 的更多操作')
+  assert.equal(open(more), undefined)
+  let focused = false
+  const details = { open: true, querySelector: () => ({ focus() { focused = true } }) }
+  const revoke = () => button(more, '撤销设备').props.onClick({ currentTarget: { closest: () => details } })
+  revoke()
+  assert.equal(details.open, false)
+  assert.equal(focused, true)
+  assert.deepEqual(panel.requests.map(req => req.path), ['/web/status'])
+  confirmed = true
+  details.open = true
+  revoke()
+  const empty = await panel.settle()
+  assert.equal(nodes(empty, 'li').length, 0)
+  assert.match(text(empty), /尚未发现同账号的其他设备/)
 })
 
 test('VPN selector changes only the chosen device via the owner-side API', async t => {
@@ -638,8 +658,9 @@ test('a mounted panel hidden by the host resumes on expansion', async t => {
 
 test('the account route changes through settings and the old local controls are gone', async t => {
   let settings = { route: 'auto', revision: 0 }
+  const routeSelect = tree => nodes(tree, 'select').find(s => s.props['aria-label'] === '同账号连接方式')
   const panel = mount(t, ({ path, body }) => {
-    if (path === '/web/status') return status({ connection_settings: settings })
+    if (path === '/web/status') return status({ connection_settings: settings, vpn_profiles: [{ id: 'office', label: 'Office' }] })
     assert.equal(path, '/web/settings')
     assert.deepEqual(body, { route: 'hub', revision: 0 })
     settings = { route: 'hub', revision: 1 }
@@ -648,9 +669,9 @@ test('the account route changes through settings and the old local controls are 
   panel.render()
   let tree = await panel.settle()
   assert.doesNotMatch(text(tree), /本机远程控制|服务器网页访问|配对卡|手动 FRP/)
-  nodes(tree, 'select')[0].props.onChange({ target: { value: 'hub' } })
+  routeSelect(tree).props.onChange({ target: { value: 'hub' } })
   tree = await panel.settle()
-  assert.equal(nodes(tree, 'select')[0].props.value, 'hub')
+  assert.equal(routeSelect(tree).props.value, 'hub')
   assert.equal(nodes(tree, 'select').find(s => s.props['aria-label']?.endsWith(' 的 VPN 配置')).props.disabled, true)
 })
 

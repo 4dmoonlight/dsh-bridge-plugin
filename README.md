@@ -53,9 +53,11 @@ DSH_PROFILE=~/.dsh/profiles/desktop ./scripts/install.sh
 
 1. 在两台 Mac 上安装本部署的插件，在「跨设备」登录同一个 Google 账号。
 2. 点击在线设备的「打开 Web」。启用 STCP 的部署会自动配置 FRP，两端使用双向 TLS，加密 Hub 提供备用线路。
-3. 选择「撤销设备」可终止该设备的现有连接并撤销其 Web 凭据。插件自动同步同账号设备的名称、指纹和连接方式。在「同账号连接方式」可选择自动线路或仅使用加密 Hub。[Web 接入说明](https://github.com/4dmoonlight/dsh-bridge-server/blob/main/docs/WEB-ACCESS.md)
+3. 在设备行右侧点击「…」，选择「撤销设备」并确认，即可终止该设备的现有连接并撤销其 Web 凭据。
 
-如需通过 VPN 直连，在访问端连接支持分流的系统 VPN，让普通应用继续走本机原有的有线或无线默认网络。在「跨设备 → 管理 VPN 配置」选取隧道接口并填写目标 Mac 的内网 IP，然后在设备行选择该配置。插件只将到目标 Mac 的直连绑定到 VPN 接口。如果该服务给所有应用分配了私有网段路由，请勾选「允许其他应用使用系统 VPN 的内网分流路由」。如果系统 VPN 已接管公网流量，插件会回退到 FRP 或 Hub。旧 Lima 配置需重新选择接口，曾运行虚拟机的 Mac 也需停用旧实例以释放内存。[VPN 设置与迁移](https://github.com/4dmoonlight/dsh-bridge-server/blob/main/docs/WEB-ACCESS.md#private-vpn-lan-access)
+插件自动同步同账号设备的名称、指纹和连接方式。在「连接设置 → 同账号连接方式」可选择自动线路或仅使用加密 Hub。[Web 接入说明](https://github.com/4dmoonlight/dsh-bridge-server/blob/main/docs/WEB-ACCESS.md)
+
+如需通过 VPN 直连，在访问端连接支持分流的系统 VPN，让普通应用继续走本机原有的有线或无线默认网络。在「跨设备 → 连接设置 → 管理 VPN 配置」选取隧道接口并填写目标 Mac 的内网 IP，然后在设备行选择该配置。插件只将到目标 Mac 的直连绑定到 VPN 接口。如果该服务给所有应用分配了私有网段路由，请勾选「允许其他应用使用系统 VPN 的内网分流路由」。如果系统 VPN 已接管公网流量，插件会回退到 FRP 或 Hub。旧 Lima 配置需重新选择接口，曾运行虚拟机的 Mac 也需停用旧实例以释放内存。[VPN 设置与迁移](https://github.com/4dmoonlight/dsh-bridge-server/blob/main/docs/WEB-ACCESS.md#private-vpn-lan-access)
 
 ## 卸载
 
