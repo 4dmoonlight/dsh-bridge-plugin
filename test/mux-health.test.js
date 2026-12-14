@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { connect, constants } from 'node:http2'
 import { Duplex, PassThrough } from 'node:stream'
 import test from 'node:test'
 import { acceptMux, createMuxClient } from '../lib/relay-mux.js'
@@ -19,6 +20,22 @@ async function echo(stream) {
   stream.write('request')
   return String((await received)[0])
 }
+
+test('a probe cancelled alongside its CONNECT frame does not take down the host', { timeout: 5000 }, async t => {
+  const socket = carrier('host')
+  const session = connect('http://dsh', { createConnection: () => socket })
+  t.after(() => { session.destroy(); socket.destroy() })
+  await once(session, 'connect')
+  const open = () => session.request({ ':method': 'CONNECT', ':authority': 'dsh' }, { endStream: false })
+  for (let i = 0; i < 5; i++) {
+    const cancelled = open()
+    cancelled.on('error', () => {})
+    cancelled.close(constants.NGHTTP2_CANCEL)
+  }
+  const live = open()
+  assert.equal(await echo(live), 'host:request')
+  live.close()
+})
 
 test('HTTP/2 RTT is scoped to the carrier and switching drains the old streams without replay', { timeout: 5000 }, async t => {
   const first = carrier('old'), second = carrier('new')
