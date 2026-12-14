@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { Duplex, PassThrough } from 'node:stream'
+import test from 'node:test'
+import { acceptMux, createMuxClient } from '../lib/relay-mux.js'
+
+function carrier(name) {
+  const left = new PassThrough(), right = new PassThrough()
+  const socket = Duplex.from({ readable: left, writable: right })
+  const host = Duplex.from({ readable: right, writable: left })
+  socket.on('error', () => {})
+  host.on('error', () => {})
+  acceptMux(host, stream => stream.on('data', bytes => stream.write(name + ':' + bytes)))
+  return socket
+}
+
+async function echo(stream) {
+  const received = once(stream, 'data')
+  stream.write('request')
+  return String((await received)[0])
+}
+
+test('HTTP/2 RTT is scoped to the carrier and switching drains the old streams without replay', { timeout: 5000 }, async t => {
+  const first = carrier('old'), second = carrier('new')
+  const events = []
+  const client = createMuxClient(() => first, {
+    onConnected: () => events.push('connected'), onUnstable: () => events.push('unstable'),
+  })
+  t.after(() => client.close())
+  assert.equal(client.connected(), false)
+  await client.ready()
+  assert.equal(client.connected(), true)
+  const rtt = await client.measure()
+  assert.ok(Number.isFinite(rtt) && rtt >= 0)
+  assert.equal(client.latency(), rtt)
+  const oldRequest = new AbortController()
+  const old = await client.open(oldRequest.signal)
+  assert.equal(await echo(old), 'old:request')
+  assert.equal(client.replace(second), true)
+  assert.equal(client.latency(), undefined)
+  const current = await client.open(new AbortController().signal)
+  assert.equal(await echo(current), 'new:request')
+  assert.equal(await echo(old), 'old:request')
+  const drained = once(first, 'close')
+  oldRequest.abort()
+  await drained
+  assert.equal(await echo(current), 'new:request')
+  client.close()
+  await once(second, 'close')
+  assert.equal(client.connected(), false)
+  assert.deepEqual(events, ['connected', 'connected'])
+})
+
+test('a dropped carrier signals once, and concurrent reconnects cannot be overwritten by a late switch', { timeout: 5000 }, async t => {
+  const closed = Promise.withResolvers(), reconnect = Promise.withResolvers()
+  const first = carrier('first')
+  let dials = 0, connected = 0, unstable = 0
+  const client = createMuxClient(() => ++dials === 1 ? first : reconnect.promise, {
+    onConnected() { connected++ },
+    onUnstable() { unstable++; closed.resolve() },
+  })
+  t.after(() => client.close())
+  await client.ready()
+  first.destroy()
+  await closed.promise
+  assert.equal(client.connected(), false)
+  const ready = Promise.all([client.ready(), client.ready()])
+  const late = carrier('late')
+  assert.equal(client.replace(late), false)
+  assert.equal(late.destroyed, true)
+  reconnect.resolve(carrier('reconnected'))
+  await ready
+  assert.equal(await echo(await client.open(new AbortController().signal)), 'reconnected:request')
+  assert.equal(dials, 2)
+  assert.equal(connected, 2)
+  assert.equal(unstable, 1)
+  client.close()
+  assert.equal(client.replace(carrier('closed')), false)
+})
+
+test('a fresh comparison can bypass cached RTT, and late PING results cannot affect a replacement', { timeout: 5000 }, async t => {
+  const first = carrier('old')
+  const client = createMuxClient(() => first, { onUnstable() { assert.fail('retired path') } })
+  t.after(() => client.close())
+  const stream = await client.open(new AbortController().signal)
+  await echo(stream)
+  let finish
+  t.mock.method(stream.session, 'ping', callback => { finish = callback; return true })
+  const initial = client.measure()
+  finish(null, 20)
+  assert.equal(await initial, 20)
+  const pending = client.measure({ fresh: true })
+  assert.equal(client.replace(carrier('new')), true)
+  assert.equal(await pending, undefined)
+  finish(Error('late'))
+  assert.equal(client.latency(), undefined)
+  assert.equal(await echo(stream), 'old:request')
+  const closed = once(first, 'close')
+  client.close()
+  await closed
+})
+
+test('heartbeats share measurements, respect the minute boundary and report sustained spikes or timeout', { timeout: 5000 }, async t => {
+  let now = 0, unstable = 0, pings = 0, delay = 40
+  const client = createMuxClient(() => carrier('host'), { onUnstable() { unstable++ } })
+  t.after(() => client.close())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.mock.method(performance, 'now', () => now)
+  const stream = await client.open(new AbortController().signal)
+  t.mock.method(stream.session, 'ping', callback => {
+    pings++
+    if (delay !== null) callback(null, delay)
+    return true
+  })
+  function advance(ms) { now += ms; t.mock.timers.tick(ms) }
+  assert.equal(await client.measure(), 40)
+  advance(60_000)
+  assert.equal(await client.measure(), 40)
+  assert.equal(pings, 1)
+  delay = 200
+  advance(5000)
+  assert.equal(client.latency(), 200)
+  assert.equal(unstable, 0)
+  advance(65_000)
+  assert.equal(unstable, 1)
+  delay = null
+  advance(65_000)
+  const pending = client.measure()
+  assert.equal(pings, 4)
+  advance(3000)
+  assert.equal(await pending, undefined)
+  assert.equal(unstable, 2)
+  advance(65_000)
+  const last = client.measure()
+  client.close()
+  assert.equal(await last, undefined)
+  advance(100_000)
+  assert.equal(pings, 5)
+  assert.equal(unstable, 2)
+})

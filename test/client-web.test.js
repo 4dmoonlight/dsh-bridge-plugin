@@ -38,7 +38,7 @@ function mount(t, route, options = {}) {
   const react = {
     createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
     useState(initial) {
-      const slot = hook(() => ({ value: initial }))
+      const slot = hook(() => ({ value: typeof initial === 'function' ? initial() : initial }))
       return [slot.value, (change) => { writes++; slot.value = typeof change === 'function' ? change(slot.value) : change }]
     },
     useRef: (current) => hook(() => ({ current })),
@@ -698,6 +698,18 @@ test('local connection diagnostics load only on demand and expose distinct event
   assert.doesNotMatch(text(tree), /刷新诊断|连接成功 2 次/)
 })
 
+test('device summaries distinguish measured round-trip latency from connection setup time', async t => {
+  const panel = mount(t, () => status({ devices: [
+    { ...peer, route: 'lan', diagnostics: { last_route: 'lan', rtt_ms: 0, elapsed_ms: 340, connection_id: 'a'.repeat(24) } },
+    { ...peer, device_id: 'other', diagnostics: { last_route: 'hub', elapsed_ms: 126 } },
+  ] }))
+  panel.render()
+  const [direct, legacy] = nodes(await panel.settle(), 'li')
+  assert.match(text(direct), /最近连接 局域网直连 · 往返延迟 0 ms · 建连耗时 340 ms/)
+  assert.match(text(legacy), /最近连接 Hub · 建连耗时 126 ms/)
+  assert.doesNotMatch(text(legacy), /往返延迟|undefined/)
+})
+
 test('the account route changes through settings and the old local controls are gone', async t => {
   let settings = { route: 'auto', revision: 0 }
   const routeSelect = tree => nodes(tree, 'select').find(s => s.props['aria-label'] === '同账号连接方式')
@@ -712,13 +724,16 @@ test('the account route changes through settings and the old local controls are 
   let tree = await panel.settle()
   const preferred = tree => nodes(tree, 'select').find(s => s.props['aria-label'] === '本机首选线路')
   assert.ok(preferred(tree))
+  assert.match(text(tree), /自动选择（最低延迟）.*每 10 分钟复测.*网络不稳时立即复测.*间隔始终超过 1 分钟/)
   preferred(tree).props.onChange({ target: { value: 'tailcat' } })
   assert.equal(preferred(panel.render()).props.value, 'tailcat')
+  assert.doesNotMatch(text(panel.render()), /每 10 分钟复测/)
   assert.doesNotMatch(text(tree), /本机远程控制|服务器网页访问|配对卡|手动 FRP/)
   routeSelect(tree).props.onChange({ target: { value: 'hub' } })
   tree = await panel.settle()
   assert.equal(routeSelect(tree).props.value, 'hub')
   assert.equal(preferred(tree), undefined)
+  assert.doesNotMatch(text(tree), /每 10 分钟复测/)
   assert.equal(nodes(tree, 'select').find(s => s.props['aria-label']?.endsWith(' 的 VPN 配置')).props.disabled, true)
 })
 

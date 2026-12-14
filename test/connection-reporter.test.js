@@ -38,6 +38,11 @@ test('connection reports use redacted fields and stable IDs after a lost acknowl
   assert.ok(!JSON.stringify(sent).includes(secret))
   assert.equal(sent[0].events[0].connection_id, connectionId(secret))
   assert.equal(sent[0].events[0].elapsed_ms, 5)
+  log('route.measured', { route: 'hub', leaseId: secret, rtt: 16.7, url: secret })
+  await reporter.flush()
+  assert.equal(sent[2].events[0].rtt_ms, 17)
+  assert.equal(sent[2].events[0].event, 'route.measured')
+  assert.ok(!JSON.stringify(sent[2]).includes(secret))
   for (const code of ['helper_missing', 'no_address', 'negotiation', 'unsupported']) {
     assert.equal(failureReason(Error(code)), code)
   }
