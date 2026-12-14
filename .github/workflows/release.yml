@@ -9,10 +9,7 @@ jobs:
     if: ${{ !github.event.deleted }}
     permissions:
       contents: read
-    strategy:
-      matrix:
-        runner: [macos-15, macos-26-intel]
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,13 +37,12 @@ jobs:
         run: |
           node --test test/peer-paths.test.js
           mkdir helpers
-          arch=$(node -p 'process.arch')
           for helper in bridge-go bridge-iroh; do
-            cp ".build/$helper" "helpers/$helper-darwin-$arch"
+            cp ".build/$helper" "helpers/$helper-darwin-arm64"
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: helpers-${{ matrix.runner }}
+          name: helpers-darwin-arm64
           path: helpers/*
   publish:
     needs: helpers
@@ -64,8 +60,7 @@ jobs:
       - run: npm test
       - uses: actions/download-artifact@v4
         with:
-          pattern: helpers-*
-          merge-multiple: true
+          name: helpers-darwin-arm64
           path: ${{ runner.temp }}/plugin
       - name: Pack and publish
         env:
@@ -73,4 +68,5 @@ jobs:
         run: |
           out="$RUNNER_TEMP/plugin"
           node scripts/build-plugin-release.mjs "$GITHUB_REF_NAME" "$out" --native
-          gh release create "$GITHUB_REF_NAME" "$out/"* --verify-tag --generate-notes
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            "$out"/bridge-{go,iroh}-darwin-arm64 "$out"/dsh-cross-device-*.tgz "$out/dsh-cross-device-update.json"

@@ -22,7 +22,7 @@ jobs:
           version=$(node -p "require('./package.json').version")
           node scripts/build-plugin-release.mjs "plugin-v$version" "$RUNNER_TEMP"
   macos:
-    runs-on: macos-26-intel
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

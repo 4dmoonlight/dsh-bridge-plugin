@@ -14,16 +14,13 @@ const manifest = join(dir, 'lib/transport-assets.json')
 if (existsSync(manifest)) throw Error('Unexpected local transport manifest')
 if (mode === '--native') {
   const assets = {}
-  for (const arch of ['arm64', 'x64']) {
-    for (const name of ['bridge-go', 'bridge-iroh']) {
-      const asset = name + '-darwin-' + arch
-      const bytes = readFileSync(join(output, asset))
-      const cpu = arch === 'arm64' ? 0x0100000c : 0x01000007
-      if (bytes.length > 96 * 1024 * 1024 || bytes.readUInt32LE() !== 0xfeedfacf || bytes.readUInt32LE(4) !== cpu) {
-        throw Error('Unexpected macOS executable: ' + asset)
-      }
-      assets[asset] = createHash('sha256').update(bytes).digest('hex')
+  for (const name of ['bridge-go', 'bridge-iroh']) {
+    const asset = name + '-darwin-arm64'
+    const bytes = readFileSync(join(output, asset))
+    if (bytes.length > 96 * 1024 * 1024 || bytes.readUInt32LE() !== 0xfeedfacf || bytes.readUInt32LE(4) !== 0x0100000c) {
+      throw Error('Unexpected Apple silicon executable: ' + asset)
     }
+    assets[asset] = createHash('sha256').update(bytes).digest('hex')
   }
   writeFileSync(manifest, JSON.stringify(assets) + '\n', { flag: 'wx' })
 }

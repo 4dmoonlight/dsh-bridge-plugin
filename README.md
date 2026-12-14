@@ -6,6 +6,8 @@
 
 ## 安装
 
+从 0.5.1 起，Mac 插件仅支持 Apple 芯片。请使用原生 arm64 版本的 Node.js 和 DSH。
+
 0.4.9 已在 DSH Web 0.3.0-rc.1 验证。新版使用宿主传入的登录身份，并通过本机回环地址完成中继登录。保留旧版 DSH 连接接口。
 
 ```bash
@@ -63,7 +65,7 @@ DSH_PROFILE=~/.dsh/profiles/desktop ./scripts/install.sh
 
 「本机首选线路」保存在当前浏览器，选择具体线路可跳过 VPN 和其他候选线路，失败时仍有中转兜底。下次打开 Web 时生效。Tailcat、WebRTC 和 iroh 显示的是传输方式，这些协议也可以走各自的中继。局域网和 IPv6 仅在加密协商期间临时监听本机地址，防火墙阻止入站时会继续尝试其他方式。
 
-macOS 发布包按架构从同一 GitHub Release 下载网络组件，校验包内 SHA-256 后运行。以源码软链安装时，在两台 Mac 的仓库中执行 `npm run build:transports`，需要 Go 1.27.1+ 和最新稳定版 Rust。生成的 `.build/bridge-go` 用于 Tailcat 和 WebRTC，`.build/bridge-iroh` 用于 iroh。可用 `DSH_BRIDGE_GO_BIN` 和 `DSH_BRIDGE_IROH_BIN` 指定可信的本机可执行文件绝对路径。缺少组件时相应线路会跳过。XTCP 和 STCP 复用独立的 frpc 组件。
+macOS 发布包从同一 GitHub Release 下载 arm64 网络组件，校验包内 SHA-256 后运行。以源码软链安装时，在两台 Mac 的仓库中执行 `npm run build:transports`，需要 Go 1.27.1+ 和最新稳定版 Rust。生成的 `.build/bridge-go` 用于 Tailcat 和 WebRTC，`.build/bridge-iroh` 用于 iroh。可用 `DSH_BRIDGE_GO_BIN` 和 `DSH_BRIDGE_IROH_BIN` 指定可信的本机可执行文件绝对路径。缺少组件时相应线路会跳过。XTCP 和 STCP 复用独立的 frpc 组件。
 
 Tailcat 默认通过公共 DERP 协调并尝试升级到 UDP 直连，可设置 `DSH_BRIDGE_DERP_MAP_URL`。WebRTC 默认使用 Google STUN，可通过 `DSH_BRIDGE_ICE_SERVERS` 传入 ICE 服务器 JSON 数组配置自有 STUN/TURN。iroh 默认启用 n0 中继，可用 `DSH_BRIDGE_IROH_RELAY=off` 仅使用直接地址。公共协调和中继服务可以看到网络端点，插件之间的数据仍受固定证书的双向 TLS 保护。
 

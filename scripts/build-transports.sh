@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Build the two local, architecture-specific network helpers from locked sources.
+# Build the Apple silicon network helpers from locked sources.
 set -euo pipefail
+if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
+  echo "Building network helpers requires an Apple silicon Mac running a native arm64 shell." >&2
+  exit 1
+fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 mkdir -p .build
