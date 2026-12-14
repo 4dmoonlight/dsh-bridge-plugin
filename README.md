@@ -52,10 +52,24 @@ DSH_PROFILE=~/.dsh/profiles/desktop ./scripts/install.sh
 ### 打开原版 DSH Web
 
 1. 在两台 Mac 上安装本部署的插件，在「跨设备」登录同一个 Google 账号。
-2. 点击在线设备的「打开 Web」。启用 STCP 的部署会自动配置 FRP，两端使用双向 TLS，加密 Hub 提供备用线路。
+2. 点击在线设备的「打开 Web」。两端通过双向 TLS 验证设备，自动协商可用线路。
 3. 在设备行右侧点击「…」，选择「撤销设备」并确认，即可终止该设备的现有连接并撤销其 Web 凭据。
 
 插件自动同步同账号设备的名称、指纹和连接方式。在「连接设置 → 同账号连接方式」可选择自动线路或仅使用加密 Hub。[Web 接入说明](https://github.com/4dmoonlight/dsh-bridge-server/blob/main/docs/WEB-ACCESS.md)
+
+### 自动连接和诊断
+
+在「跨设备 → 连接设置」把同账号连接方式设为「自动选择」。设备行选「不使用 VPN」即可跳过系统 VPN。已选择的 VPN 在本机自动模式下优先尝试。两端插件和 Hub 都支持新线路时，会先尝试局域网和公网 IPv6，再并行尝试 XTCP、Tailcat、WebRTC 和 iroh。最先通过设备认证的线路承载 Web。超时或不可用时自动回退到 STCP 或加密 Hub。选择「仅使用加密 Hub 中继」可禁用其他线路。
+
+「本机首选线路」保存在当前浏览器，选择具体线路可跳过 VPN 和其他候选线路，失败时仍有中转兜底。下次打开 Web 时生效。Tailcat、WebRTC 和 iroh 显示的是传输方式，这些协议也可以走各自的中继。局域网和 IPv6 仅在加密协商期间临时监听本机地址，防火墙阻止入站时会继续尝试其他方式。
+
+macOS 发布包按架构从同一 GitHub Release 下载网络组件，校验包内 SHA-256 后运行。以源码软链安装时，在两台 Mac 的仓库中执行 `npm run build:transports`，需要 Go 1.27.1+ 和最新稳定版 Rust。生成的 `.build/bridge-go` 用于 Tailcat 和 WebRTC，`.build/bridge-iroh` 用于 iroh。可用 `DSH_BRIDGE_GO_BIN` 和 `DSH_BRIDGE_IROH_BIN` 指定可信的本机可执行文件绝对路径。缺少组件时相应线路会跳过。XTCP 和 STCP 复用独立的 frpc 组件。
+
+Tailcat 默认通过公共 DERP 协调并尝试升级到 UDP 直连，可设置 `DSH_BRIDGE_DERP_MAP_URL`。WebRTC 默认使用 Google STUN，可通过 `DSH_BRIDGE_ICE_SERVERS` 传入 ICE 服务器 JSON 数组配置自有 STUN/TURN。iroh 默认启用 n0 中继，可用 `DSH_BRIDGE_IROH_RELAY=off` 仅使用直接地址。公共协调和中继服务可以看到网络端点，插件之间的数据仍受固定证书的双向 TLS 保护。
+
+登录 Google 后，插件向支持诊断的当前 Hub 批量上报连接事件、插件版本、耗时、错误分类和匿名连接编号。两端可以用同一个编号排查问题。上报字段不含设备名称、IP、凭据和会话内容。在本机打开「连接设置 → 连接诊断（近 24 小时）」查看同账号的成功、失败、回退统计和最近 100 条事件。Hub 数据库按每台设备最多 10,000 条、最长 7 天保留，系统日志按服务端策略轮转。离线时内存队列最多暂存 256 条，退出后可能丢失尚未上报的记录。
+
+### 可选的系统 VPN
 
 如需通过 VPN 直连，在访问端连接支持分流的系统 VPN，让普通应用继续走本机原有的有线或无线默认网络。在「跨设备 → 连接设置 → 管理 VPN 配置」选取隧道接口并填写目标 Mac 的内网 IP，然后在设备行选择该配置。插件只将到目标 Mac 的直连绑定到 VPN 接口。如果该服务给所有应用分配了私有网段路由，请勾选「允许其他应用使用系统 VPN 的内网分流路由」。如果系统 VPN 已接管公网流量，插件会回退到 FRP 或 Hub。旧 Lima 配置需重新选择接口，曾运行虚拟机的 Mac 也需停用旧实例以释放内存。[VPN 设置与迁移](https://github.com/4dmoonlight/dsh-bridge-server/blob/main/docs/WEB-ACCESS.md#private-vpn-lan-access)
 

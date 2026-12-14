@@ -23,6 +23,7 @@ function fixture(t, loginProvider = 'google', updater) {
   const originalFetch = globalThis.fetch
   const originalWebSocket = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket')
   let devices = () => ({ control_ready: true, devices: [] })
+  let diagnostics
   let disposer
 
   class FixtureWebSocket extends EventTarget {
@@ -64,6 +65,10 @@ function fixture(t, loginProvider = 'google', updater) {
     assert.equal(init.headers.authorization, 'Bearer ' + token)
     if (url === hub + '/api/v1/web/relay/enroll') return { ok: true, text: async () => '{"enrolled":true}' }
     if (url === hub + '/api/v1/web/presence') return { ok: true, text: async () => '{}' }
+    if (url === hub + '/api/v1/web/diagnostics?hours=24') {
+      assert.equal(init.method, 'GET')
+      return diagnostics()
+    }
     assert.equal(new URL(url).pathname, '/api/v1/web/relay/devices')
     const data = await devices()
     return { ok: true, text: async () => JSON.stringify(data) }
@@ -98,6 +103,7 @@ function fixture(t, loginProvider = 'google', updater) {
   return {
     restart, wire, config, handlers, directory,
     setDevices: create => { devices = create },
+    setDiagnostics: create => { diagnostics = create },
     async call(path, body, options = {}) {
       const res = {}
       const { owner = true, origin = local, header = '1', address = '127.0.0.1' } = options
@@ -166,6 +172,40 @@ test('Google sync persists names, pins and settings and refuses to replace a cha
   }
   assert.equal((await bridge.sent('host')).frame.portal_access, undefined)
   assert.equal((await bridge.call('settings', settings, { origin: hub })).status, 403)
+})
+
+test('daily diagnostics require the local owner and project only known Hub metadata', async t => {
+  const bridge = fixture(t)
+  let reads = 0
+  const secret = 'private-fixture-value'
+  bridge.setDiagnostics(() => {
+    reads++
+    return { ok: true, text: async () => JSON.stringify({
+      summary: [{ event: 'view.opened', count: 4 }, { event: 'route.failed', count: 2 }, { event: 'view.failed', count: 1 }],
+      recent: [{ event: 'route.selected', route: 'iroh', connection_id: 'a'.repeat(24), token: secret, device: secret },
+        { event: secret, route: 'frp' }, { event: 'host.retry', version: secret, connection_id: secret, reason: secret }],
+      secret,
+    }) }
+  })
+  for (const options of [{ owner: false }, { header: '' }, { origin: hub }, { address: '192.0.2.1' }]) {
+    assert.equal((await bridge.call('diagnostics', {}, options)).status, 403)
+  }
+  assert.equal((await bridge.call('diagnostics', { hours: 100 })).status, 400)
+  assert.equal(reads, 0)
+  const { status, body } = await bridge.call('diagnostics', {})
+  assert.equal(status, 200)
+  assert.equal(body.opened, 4)
+  assert.equal(body.failed, 1)
+  assert.equal(body.recent.length, 2)
+  assert.equal(body.recent[0].connection_id, 'a'.repeat(24))
+  assert.equal(body.recent[0].route, 'iroh')
+  assert.ok(!JSON.stringify(body).includes(secret))
+  bridge.setDiagnostics(() => ({ ok: false, status: 404, text: async () => '' }))
+  assert.equal((await bridge.call('diagnostics', {})).body.error.code, 'diagnostics_unsupported')
+  bridge.setDiagnostics(() => { throw Error(secret) })
+  assert.equal((await bridge.call('diagnostics', {})).body.error.code, 'diagnostics_unavailable')
+  bridge.config.web.login_provider = 'legacy'
+  assert.equal((await bridge.call('diagnostics', {})).status, 403)
 })
 
 test('a legacy identity cannot write account connection settings', async t => {

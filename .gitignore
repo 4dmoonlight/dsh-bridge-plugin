@@ -11,4 +11,5 @@ dist/
 xcuserdata/
 
 lib/deployment.json
+lib/transport-assets.json
 *.tgz

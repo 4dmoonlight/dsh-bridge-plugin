@@ -108,14 +108,14 @@ function mount(t, route, options = {}) {
     assert.equal(listeners.size, 0)
     for (const { url, path, init, body } of requests) {
       const targetUpdate = url === targetCheck || url === targetInstall
-      if (!targetUpdate && url !== contextUrl) assert.match(url, /^\/api\/cross-device\/web\/(?:status|settings|open|revoke|vpn(?:\/(?:detail|save))?|update\/(?:check|install)|google\/start)$/)
+      if (!targetUpdate && url !== contextUrl) assert.match(url, /^\/api\/cross-device\/web\/(?:status|settings|diagnostics|open|revoke|vpn(?:\/(?:detail|save))?|update\/(?:check|install)|google\/start)$/)
       if (targetUpdate) assert.equal(init.method, 'POST')
       assert.equal(init.headers['x-cross-device'], '1')
       assert.equal(init.mode, 'same-origin')
       assert.equal(init.credentials, 'same-origin')
       assert.equal(init.redirect, 'error')
       assert.equal(init.cache, 'no-store')
-      assert.equal(init.referrerPolicy, targetUpdate || [googleStart, '/web/revoke', '/web/settings', '/web/update/install', '/web/vpn', '/web/vpn/detail', '/web/vpn/save'].includes(path) ? 'origin' : undefined)
+      assert.equal(init.referrerPolicy, targetUpdate || [googleStart, '/web/revoke', '/web/settings', '/web/diagnostics', '/web/update/install', '/web/vpn', '/web/vpn/detail', '/web/vpn/save'].includes(path) ? 'origin' : undefined)
       assert.equal(init.headers.authorization, undefined)
       if (init.method === 'POST') {
         assert.equal(init.headers['content-type'], 'application/json')
@@ -162,7 +162,8 @@ test('remote panel follows the live route and explains when an older target cann
   assert.doesNotMatch(text(tree), /Google|撤销设备|高级设置|404/)
   assert.equal(nodes(tree, 'button').length, 0)
   assert.equal(nodes(tree, 'iframe').length, 0)
-  for (const [route, label] of [['frp', 'FRP 中转'], ['hub', 'Hub 中继'], ['untrusted text', '暂时无法确认']]) {
+  for (const [route, label] of [['frp', 'FRP 中转'], ['hub', 'Hub 中继'], ['lan', '局域网直连'], ['ipv6', 'IPv6 直连'],
+    ['xtcp', 'FRP XTCP'], ['tailcat', 'Tailcat'], ['webrtc', 'WebRTC'], ['iroh', 'iroh QUIC'], ['untrusted text', '暂时无法确认']]) {
     reply = { view: 'remote', route }
     panel.focus()
     tree = await panel.settle()
@@ -656,6 +657,47 @@ test('a mounted panel hidden by the host resumes on expansion', async t => {
   assert.equal(panel.requests.length, 2)
 })
 
+test('local connection diagnostics load only on demand and expose distinct event and view counts', async t => {
+  const label = '连接诊断（近 24 小时）'
+  const nonLocal = mount(t, () => status())
+  nonLocal.render()
+  assert.equal(button(await nonLocal.settle(), label), undefined)
+  let reply = { opened: 3, failed: 1, fallback: 2, recent: [{
+    event: 'route.failed', route: 'xtcp', reason: 'timeout', connection_id: 'a'.repeat(24), elapsed_ms: 100,
+  }, { event: 'route.skipped', route: 'webrtc', reason: 'helper_missing' }] }
+  const panel = mount(t, ({ path, body }) => {
+    if (path === '/web/status') return status()
+    assert.equal(path, '/web/diagnostics')
+    assert.deepEqual(body, {})
+    return reply
+  }, { origin: 'http://127.0.0.1:3080' })
+  panel.render()
+  let tree = await panel.settle()
+  assert.equal(button(tree, label).props['aria-expanded'], false)
+  assert.equal(panel.requests.length, 1)
+  button(tree, label).props.onClick()
+  tree = await panel.settle()
+  assert.equal(button(tree, label).props['aria-expanded'], true)
+  assert.match(text(tree), /连接成功 3 次.*连接失败 1 次.*回退到中转 2 次/)
+  assert.match(text(tree), /尝试线路失败.*FRP XTCP.*连接超时.*100 ms.*日志编号 a{24}.*跳过线路.*WebRTC.*网络组件未就绪/)
+  panel.tick()
+  await panel.settle()
+  assert.equal(panel.requests.filter(row => row.path === '/web/diagnostics').length, 1)
+  reply = { http: 404, data: { error: { code: 'diagnostics_unsupported' } } }
+  button(tree, '刷新诊断').props.onClick()
+  tree = await panel.settle()
+  assert.match(text(tree), /请先升级 Hub/)
+  const delayed = deferred()
+  reply = delayed.promise
+  button(tree, '刷新诊断').props.onClick()
+  button(panel.render(), label).props.onClick()
+  assert.ok(panel.requests.at(-1).init.signal.aborted)
+  delayed.resolve({ opened: 2, failed: 0, fallback: 0, recent: [] })
+  tree = await panel.settle()
+  assert.equal(button(tree, label).props['aria-expanded'], false)
+  assert.doesNotMatch(text(tree), /刷新诊断|连接成功 2 次/)
+})
+
 test('the account route changes through settings and the old local controls are gone', async t => {
   let settings = { route: 'auto', revision: 0 }
   const routeSelect = tree => nodes(tree, 'select').find(s => s.props['aria-label'] === '同账号连接方式')
@@ -668,10 +710,15 @@ test('the account route changes through settings and the old local controls are 
   })
   panel.render()
   let tree = await panel.settle()
+  const preferred = tree => nodes(tree, 'select').find(s => s.props['aria-label'] === '本机首选线路')
+  assert.ok(preferred(tree))
+  preferred(tree).props.onChange({ target: { value: 'tailcat' } })
+  assert.equal(preferred(panel.render()).props.value, 'tailcat')
   assert.doesNotMatch(text(tree), /本机远程控制|服务器网页访问|配对卡|手动 FRP/)
   routeSelect(tree).props.onChange({ target: { value: 'hub' } })
   tree = await panel.settle()
   assert.equal(routeSelect(tree).props.value, 'hub')
+  assert.equal(preferred(tree), undefined)
   assert.equal(nodes(tree, 'select').find(s => s.props['aria-label']?.endsWith(' 的 VPN 配置')).props.disabled, true)
 })
 

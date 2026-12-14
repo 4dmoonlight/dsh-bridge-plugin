@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { connectionId, connectionLog, failureReason } from '../lib/connection-log.js'
+import { createConnectionReporter } from '../lib/connection-reporter.js'
+
+test('connection reports use redacted fields and stable IDs after a lost acknowledgement', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'bridge-report-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const sent = []
+  const reporter = createConnectionReporter(async body => {
+    sent.push(body)
+    if (sent.length === 1) throw Error('lost response')
+    return { ok: true }
+  }, '1.2.3')
+  t.after(() => reporter.close())
+  const log = connectionLog(dir, undefined, reporter.add)
+  const secret = 'private-fixture-value'
+  const routes = ['lan', 'ipv6', 'tailcat', 'xtcp', 'webrtc', 'iroh', 'frp', 'hub', 'vpn']
+  for (const route of routes) {
+    log('route.failed', { route, leaseId: secret, token: secret, url: secret, reason: 'no_address', elapsed: 4.5 })
+  }
+  log('invalid.' + secret)
+  await reporter.flush()
+  assert.equal(sent.length, 0)
+  reporter.enable(true)
+  await reporter.flush()
+  log('host.ready')
+  await reporter.flush()
+  await reporter.flush()
+  assert.equal(sent.length, 2)
+  assert.equal(sent[0].version, '1.2.3')
+  assert.deepEqual(sent[0].events.map(row => row.route), routes)
+  assert.deepEqual(sent[1].events.slice(0, routes.length), sent[0].events)
+  assert.equal(sent[1].events.at(-1).event, 'host.ready')
+  assert.ok(!JSON.stringify(sent).includes(secret))
+  assert.equal(sent[0].events[0].connection_id, connectionId(secret))
+  assert.equal(sent[0].events[0].elapsed_ms, 5)
+  for (const code of ['helper_missing', 'no_address', 'negotiation', 'unsupported']) {
+    assert.equal(failureReason(Error(code)), code)
+  }
+  assert.equal(failureReason({ code: 'ETIMEDOUT' }), 'timeout')
+})
+
+test('old Hubs, queue overload, concurrent flushes and identity disposal are isolated', async () => {
+  const batches = []
+  let acknowledge
+  const reporter = createConnectionReporter(body => {
+    batches.push(body.events)
+    return new Promise(resolve => { acknowledge = resolve })
+  })
+  reporter.add({ event: 'host.retry' })
+  reporter.enable(false)
+  reporter.add({ event: 'host.retry' })
+  reporter.enable(true)
+  await reporter.flush()
+  assert.equal(batches.length, 0)
+  for (let i = 0; i < 300; i++) reporter.add({ event: 'route.failed', elapsed_ms: i })
+  const first = reporter.flush()
+  await reporter.flush()
+  assert.equal(batches.length, 1)
+  assert.equal(batches[0].length, 16)
+  assert.equal(batches[0][0].elapsed_ms, 44)
+  reporter.close()
+  acknowledge(null)
+  await first
+  reporter.add({ event: 'host.ready' })
+  await reporter.flush()
+  assert.equal(batches.length, 1)
+})
