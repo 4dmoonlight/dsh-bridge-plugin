@@ -6,7 +6,7 @@
 
 ## 安装
 
-需要支持 Web 的 DSH（已用 0.2.2-rc.5 验证）。
+0.4.9 已在 DSH Web 0.3.0-rc.1 验证。新版使用宿主传入的登录身份，并通过本机回环地址完成中继登录。保留旧版 DSH 连接接口。
 
 ```bash
 git clone https://github.com/4dmoonlight/dsh-bridge-plugin.git

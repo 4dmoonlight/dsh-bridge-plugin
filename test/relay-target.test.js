@@ -36,13 +36,18 @@ async function listen(server) {
   return server.address().port
 }
 
-async function setup(t, updater) {
+async function setup(t, updater, modern = false) {
   const certificate = await (certPromise ??= createRelayCertificate())
   const seen = []
   const upgrades = []
   const auth = []
   const sockets = new Set()
   const native = http.createServer((req, res) => {
+    if (modern && req.url === '/?token=' + LAUNCH_TOKEN) {
+      auth.push('index')
+      setTimeout(() => res.writeHead(303, { location: './', 'set-cookie': 'dsh-auth-test=v1.body.signature; HttpOnly' }).end(), 35)
+      return
+    }
     const chunks = []
     req.on('data', chunk => chunks.push(chunk))
     req.on('end', () => {
@@ -85,7 +90,12 @@ async function setup(t, updater) {
   let rejection
   const target = createRelayTarget({
     webServer: { getOrigin: () => ctxOrigin },
-    connection: {
+    emit(server, event, base, entries) {
+      assert.equal(event, 'webserver/entry-url')
+      assert.equal(base, origin + '/')
+      entries.push({ url: 'https://invalid.example/?token=wrong' }, { url: base + '?token=' + LAUNCH_TOKEN })
+    },
+    connection: modern ? {} : {
       authenticatedUrl(url) {
         assert.equal(url, origin + '/')
         auth.push('launch')
@@ -484,4 +494,20 @@ test('lease rejects changed metadata and a lifetime over 30 minutes', { timeout:
     await f.open({ ...lease, info: { ...lease.info, ...changes } }, false)
   }
   await f.open(createLease({ expires_at: Date.now() + 31 * 60_000 }), false)
+})
+
+test('DSH 0.3 exchanges a grant once and keeps the browser login on the target', async t => {
+  const f = await setup(t, undefined, true)
+  const lease = createLease()
+  const enter = () => f.request(lease, 'POST', ENTRY, grantOptions(lease))
+  const responses = await Promise.all([enter(), enter()])
+  assert.deepEqual(responses.map(r => r.status).sort(), [204, 401])
+  assert.deepEqual(f.auth, ['index'])
+  const ok = responses.find(r => r.status === 204)
+  assert.doesNotMatch(ok.raw, /v1.body.signature/)
+  const headers = { Cookie: ok.headers['set-cookie'].split(';')[0] }
+  assert.equal((await f.request(lease, 'GET', '/', { headers })).status, 200)
+  assert.equal(f.seen.at(-1).headers.cookie, 'dsh-auth-test=v1.body.signature')
+  await f.request(lease, 'GET', '/api/local-sidebar-restart', { headers })
+  assert.equal(f.seen.length, 1)
 })
