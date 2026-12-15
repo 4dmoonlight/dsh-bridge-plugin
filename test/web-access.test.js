@@ -227,9 +227,11 @@ test('preview failures leave the paired device ready and do not expose Hub error
   assert.equal(res.status, 200)
   assert.equal(res.body.hub_rtt_ms, null)
   assert.deepEqual(res.body.routes, [])
+  assert.deepEqual(res.body.route_failures, [{ route: 'hub', reason: 'unavailable' }])
   const { devices } = (await bridge.call('status')).body
   assert.equal(devices[0].web_enabled, true)
   assert.equal(devices[0].hub_rtt_ms, null)
+  assert.deepEqual(devices[0].route_failures, res.body.route_failures)
 })
 
 test('retired configuration and connection routes are unavailable even with an old profile', async t => {

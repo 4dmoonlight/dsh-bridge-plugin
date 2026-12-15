@@ -715,6 +715,83 @@ test('a device preview measures via Hub without opening a view or blocking Open 
   assert.deepEqual(panel.requests.map(r => r.path), ['/web/status', '/web/latency'])
 })
 
+test('a 0.5.4 runtime shows the Hub reading without offering an unsupported Hub preference', async t => {
+  let now = 100, rtt, attempts = 0
+  const opened = []
+  const panel = mount(t, ({ path, body }) => {
+    if (path === '/web/status') return status({ plugin_update: { current: '0.5.4', installed: '0.5.6' },
+      devices: [{ ...peer, can_ping: true, hub_rtt_ms: rtt }] })
+    if (path === '/web/open') { opened.push(body); return { entry_url: entry } }
+    assert.equal(path, '/web/latency')
+    rtt = ++attempts === 1 ? 243 : 181
+    return { hub_rtt_ms: rtt }
+  }, { origin: loopback, clock: { now: () => now } })
+  panel.render()
+  picker(await panel.settle()).props.onClick()
+  let tree = await panel.settle()
+  const hub = choices(tree)[1]
+  assert.match(text(hub), /Hub 中继.*243 ms$/)
+  assert.equal(hub.props['aria-disabled'], true)
+  assert.match(text(tree), /请在本机重启 DSH Web/)
+  assert.ok(choices(tree).slice(2).every(b => text(b).endsWith('未测')))
+  hub.props.onClick()
+  assert.equal(choices(panel.render())[0].props['aria-checked'], true)
+  now += 16_001
+  panel.tick()
+  await panel.settle()
+  assert.equal(text(retest(panel.render())), '重新测速44 秒后')
+  now += 44_000
+  retest(panel.render()).props.onClick()
+  tree = await panel.settle()
+  assert.equal(attempts, 2)
+  assert.match(text(choices(tree)[1]), /Hub 中继.*181 ms$/)
+  assert.doesNotMatch(text(tree), /243 ms/)
+  open(tree).props.onClick()
+  await panel.settle()
+  assert.deepEqual(opened, [{ device_id: 'peer' }])
+})
+
+test('Hub-only fallback keeps the measured row visible and selectable on a current runtime', async t => {
+  const panel = mount(t, ({ path }) => path === '/web/status'
+    ? status({ devices: [{ ...peer, can_ping: true, route_preview: true }] })
+    : { route_preview: false, retry_ms: 51234, routes: [], hub_rtt_ms: 236 },
+  { origin: loopback })
+  panel.render()
+  picker(await panel.settle()).props.onClick()
+  const tree = await panel.settle()
+  const hub = choices(tree)[1]
+  assert.equal(text(hub), 'Hub 中继236 ms')
+  assert.equal(hub.props['aria-disabled'], false)
+  assert.match(text(tree), /两台 Mac 都已更新插件并重启 DSH Web/)
+  hub.props.onClick()
+  assert.equal(text(picker(panel.render())), '236 msHub 中继')
+})
+
+test('when the runtime restarts, a full comparison replaces the Hub-only result after the remaining cooldown', async t => {
+  let now = 100, attempts = 0, restarted = false
+  const panel = mount(t, ({ path }) => {
+    if (path === '/web/status') return status({ plugin_update: { current: restarted ? '0.5.6' : '0.5.4' },
+      devices: [{ ...peer, can_ping: true, route_preview: restarted || undefined }] })
+    attempts++
+    return restarted ? { routes: [{ route: 'lan', rtt_ms: 2 }, { route: 'hub', rtt_ms: 73 }], route_preview: true }
+      : { hub_rtt_ms: 76 }
+  }, { origin: loopback, clock: { now: () => now } })
+  panel.render()
+  picker(await panel.settle()).props.onClick()
+  assert.equal(text(choices(await panel.settle())[1]), 'Hub 中继仅测速76 ms')
+  restarted = true
+  now += 60_000
+  panel.tick()
+  await panel.settle()
+  assert.equal(attempts, 1)
+  now++
+  panel.tick()
+  await panel.settle()
+  const tree = await panel.settle()
+  assert.equal(attempts, 2)
+  assert.deepEqual(choices(tree).slice(1, 3).map(text), ['局域网直连推荐2 ms', 'Hub 中继73 ms'])
+})
+
 test('connected devices use the actual RTT and per-view byte counts, not the preflight', async t => {
   const panel = mount(t, () => status({ devices: [{ ...peer, can_ping: true, hub_rtt_ms: 94, route: 'iroh',
     diagnostics: { last_route: 'iroh', elapsed_ms: 200, rtt_ms: 16, upload_bytes: 721, download_bytes: 1250000 } }] }),
@@ -810,6 +887,66 @@ test('automatic preview survives polling, preserves rounded ties and offers a co
   assert.equal(choices(tree).filter(b => text(b).includes('推荐')).length, 1)
   assert.doesNotMatch(text(tree), /最快/)
   assert.ok(panel.requests.every(r => ['/web/status', '/web/latency'].includes(r.path)))
+})
+
+test('an open menu refreshes every route and a late status poll cannot undo the test or its cooldown', async t => {
+  const names = ['lan', 'ipv6', 'webrtc', 'xtcp', 'iroh', 'tailcat', 'hub', 'frp']
+  const lines = ['局域网直连', 'IPv6 直连', 'WebRTC', 'XTCP', 'iroh QUIC', 'Tailcat', 'Hub 中继', 'FRP 中继']
+  const scan = ms => ({ route_preview: true, retry_ms: ms === 12 ? 0 : 60_001,
+    routes: names.map((route, i) => ({ route, rtt_ms: ms + i })) })
+  const cached = ms => status({ devices: [{ ...peer, can_ping: true, ...scan(ms) }] })
+  const polling = deferred(), repeat = deferred()
+  let checks = 0
+  const panel = mount(t, ({ path }) => {
+    if (path === '/web/status') return [cached(12), polling.promise, cached(51)][checks++]
+    assert.equal(path, '/web/latency')
+    return repeat.promise
+  }, { origin: loopback })
+  function timings(tree, ms) {
+    const rows = choices(tree).slice(1)
+    assert.equal(rows.length, names.length)
+    rows.forEach((row, i) => {
+      assert.ok(text(row).startsWith(lines[i]))
+      assert.equal(text(row.children.at(-1)), ms + i + ' ms')
+    })
+  }
+  panel.render()
+  picker(await panel.settle()).props.onClick()
+  timings(panel.render(), 12)
+  panel.tick()
+  retest(panel.render()).props.onClick()
+  repeat.resolve(scan(38))
+  timings(await panel.settle(), 38)
+  polling.resolve(cached(12))
+  await panel.settle()
+  const tree = panel.render()
+  timings(tree, 38)
+  assert.equal(retest(tree).props['aria-disabled'], true)
+  assert.equal(picker(tree).props['aria-expanded'], true)
+  panel.tick()
+  await panel.settle()
+  timings(panel.render(), 51)
+})
+
+test('missing RTTs show safe failure reasons and a later scan replaces failed and successful rows', async t => {
+  const first = { routes: [{ route: 'hub', rtt_ms: 127 }], retry_ms: 0, route_failures: [
+    { route: 'iroh', reason: 'timeout' }, { route: 'lan', reason: 'no_address' },
+    { route: 'hub', reason: 'unavailable' }, { route: 'xtcp', reason: 'hidden-reason' },
+    { route: 'webrtc', reason: '__proto__' }, { route: 'hidden-route', reason: 'timeout' },
+  ] }
+  const repeat = { route_preview: true, routes: [{ route: 'iroh', rtt_ms: 82 }], hub_rtt_ms: 101,
+    route_failures: [{ route: 'lan', reason: 'negotiation' }] }
+  const panel = mount(t, ({ path }) => path === '/web/status' ?
+    status({ devices: [{ ...peer, can_ping: true, route_preview: true, ...first }] }) : repeat, { origin: loopback })
+  panel.render()
+  picker(await panel.settle()).props.onClick()
+  const initial = panel.render()
+  assert.match(text(initial), /Hub 中继.*127 ms.*局域网直连没有可用地址.*FRP XTCP未测得.*iroh QUIC连接超时/)
+  assert.doesNotMatch(JSON.stringify(initial), /hidden-reason|hidden-route|__proto__|线路不可用/)
+  retest(initial).props.onClick()
+  const tree = await panel.settle()
+  assert.match(text(tree), /iroh QUIC 未确认推荐82 ms.*Hub 中继101 ms.*局域网直连线路协商失败/)
+  assert.doesNotMatch(text(tree), /127 ms|连接超时|没有可用地址/)
 })
 
 test('automatic shows the backend pick while the menu still orders by measured RTT', async t => {
@@ -1058,7 +1195,7 @@ test('menu positions above a low trigger, supports keyboard navigation, focus ex
   let focused
   const trigger = { focus: () => { focused = 'trigger' }, getBoundingClientRect: () => ({ top: 500, bottom: 540, right: 215 }) }
   const items = [0, 1, 2].map(i => ({ focus: () => { focused = i } }))
-  const popup = { style: {}, showPopover() {}, scrollHeight: 440, offsetWidth: 284, querySelector: () => items[0] }
+  const popup = { style: {}, showPopover() {}, scrollHeight: 580, offsetWidth: 284, querySelector: () => items[0] }
   const menu = { contains: item => items.includes(item), querySelector: selector => selector === 'button' ? trigger : popup,
     querySelectorAll: () => items }
   const panel = mount(t, () => status(), { origin: loopback, menu })
@@ -1073,6 +1210,8 @@ test('menu positions above a low trigger, supports keyboard navigation, focus ex
   assert.equal(focused, 0)
   assert.equal(popup.style.left, '10px')
   assert.equal(popup.style.bottom, '106px')
+  assert.equal(popup.style.maxHeight, '484px')
+  assert.match(source, /\.path-menu \{[^{}]*overflow: auto/)
   press('ArrowUp')
   assert.equal(focused, 2)
   press('Home')
@@ -1095,7 +1234,7 @@ test('menu positions above a low trigger, supports keyboard navigation, focus ex
 })
 
 test('a newer plugin prompts before installation, offers a manual link, and can be dismissed and reopened', async t => {
-  const update = { current: '0.4.1', available: '0.5.0', tag: 'plugin-v1.0.0', can_install: true, profile: 'web' }
+  const update = { current: '0.4.1', installed: '0.4.1', available: '0.5.0', tag: 'plugin-v1.0.0', can_install: true, profile: 'web' }
   const panel = mount(t, ({ path, body }) => {
     if (path === '/web/status') return signedOut({ plugin_update: update })
     assert.equal(path, '/web/update/install')
@@ -1119,7 +1258,7 @@ test('a newer plugin prompts before installation, offers a manual link, and can 
 })
 
 test('paired update commands run on the controlled Mac and keep its running version until restart', async t => {
-  let update = { current: '0.4.1', latest: '0.4.1', available: null, checked: 1, can_install: true }
+  let update = { current: '0.4.1', installed: '0.4.1', latest: '0.4.1', available: null, checked: 1, can_install: true }
   let changed = true
   const panel = mount(t, ({ url, body }) => {
     if (url === contextUrl) return { view: 'remote', route: 'frp', plugin_update: update }
@@ -1152,7 +1291,7 @@ test('paired update commands run on the controlled Mac and keep its running vers
   tree = await panel.settle()
   assert.match(text(tree), /当前运行版本：0\.4\.1.*最新发布版本：0\.5\.0.*已安装 0\.5\.0，请在受控 Mac 上重启 DSH/)
   assert.equal(nodes(tree, 'dialog').length, 0)
-  update = { ...update, current: '0.5.0', installed: null }
+  update = { ...update, current: '0.5.0', installed: '0.5.0' }
   panel.tick()
   tree = await panel.settle()
   assert.doesNotMatch(text(tree), /重启 DSH/)
@@ -1160,7 +1299,7 @@ test('paired update commands run on the controlled Mac and keep its running vers
 })
 
 test('version status distinguishes a missing release, a failed check, and a stale target connection', async t => {
-  let update = { current: '0.4.1', latest: null, checked: 1, can_install: false }
+  let update = { current: '0.4.1', installed: '0.4.1', latest: null, checked: 1, can_install: false }
   const context = () => ({ view: 'remote', route: 'lan', plugin_update: update })
   let offline = false
   const panel = mount(t, ({ url }) => {
@@ -1196,7 +1335,7 @@ test('version status distinguishes a missing release, a failed check, and a stal
 })
 
 test('portal and unknown routes cannot mutate the target and local install still needs loopback', async t => {
-  const update = { current: '0.4.1', latest: '0.5.0', available: '0.5.0', tag: 'plugin-v1.0.0', can_install: true }
+  const update = { current: '0.4.1', installed: '0.4.1', latest: '0.5.0', available: '0.5.0', tag: 'plugin-v1.0.0', can_install: true }
   const portal = 'https://' + 'a'.repeat(32) + '.example.test'
   for (const [origin, route] of [[portal, 'portal'], [portal, 'hub'], [new URL(entry).origin, 'unknown'], [new URL(entry).origin, 'hub']]) {
     const panel = mount(t, ({ url }) => {
@@ -1221,4 +1360,49 @@ test('an online peer without pairing explains why Web cannot open', async t => {
   const tree = await panel.settle()
   assert.equal(open(tree).props.disabled, true)
   assert.match(text(nodes(tree, 'li')[0]), /尚未配对/)
+})
+
+test('the panel build matches its package and helps an old backend avoid reinstalling this release', async t => {
+  const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version
+  assert.ok(source.includes("const PANEL_VERSION = '" + version + "'"))
+  for (const remote of [true, false]) {
+    const update = { current: '0.5.3', latest: version, available: version, tag: 'plugin-v' + version, can_install: true }
+    const target = mount(t, ({ path, url }) => {
+      if (remote && url === contextUrl) return { view: 'remote', route: 'webrtc', plugin_update: update }
+      if (!remote && path === '/web/status') return signedOut({ plugin_update: update })
+      assert.equal(remote ? url : path, remote ? targetCheck : '/web/update/check')
+      return update
+    }, { origin: remote ? new URL(entry).origin : 'http://127.0.0.1:3080' })
+    target.render()
+    let tree = await target.settle()
+    assert.ok(text(tree).includes('面板版本为 ' + version))
+    assert.doesNotMatch(text(tree), /已安装 /)
+    button(tree, '检查更新').props.onClick()
+    tree = await target.settle()
+    assert.match(text(tree), /重启 DSH Web/)
+    assert.equal(nodes(tree, 'dialog').length, 0)
+    assert.equal(button(tree, '查看更新'), undefined)
+  }
+})
+
+test('external upgrades suppress duplicate prompts and still allow a subsequent release before restart', async t => {
+  const update = { current: '0.5.3', installed: '0.5.6', latest: '0.5.6', available: '0.5.6',
+    tag: 'plugin-v0.5.6', can_install: true }
+  const target = mount(t, ({ url }) => {
+    if (url === contextUrl) return { view: 'remote', route: 'xtcp', plugin_update: update }
+    assert.equal(url, targetCheck)
+    return update
+  }, { origin: new URL(entry).origin })
+  target.render()
+  let tree = await target.settle()
+  button(tree, '检查更新').props.onClick()
+  tree = await target.settle()
+  assert.match(text(tree), /当前运行版本：0\.5\.3.*已安装 0\.5\.6，请在受控 Mac 上重启 DSH Web/)
+  assert.equal(nodes(tree, 'dialog').length, 0)
+  assert.equal(button(tree, '查看更新'), undefined)
+  Object.assign(update, { latest: '0.5.10', available: '0.5.10', tag: 'plugin-v0.5.10' })
+  target.tick()
+  tree = await target.settle()
+  assert.match(text(nodes(tree, 'dialog')[0]), /0\.5\.6 → 0\.5\.10/)
+  assert.ok(button(tree, '在受控 Mac 上安装'))
 })

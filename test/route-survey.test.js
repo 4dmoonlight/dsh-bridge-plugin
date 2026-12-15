@@ -82,3 +82,28 @@ test('the latency list stays ordered while the cached recommendation favors dire
   assert.ok(!JSON.stringify(snapshot).includes('not-public'))
   assert.equal(survey.winner().ice_rtt_ms, 25)
 })
+
+test('a survey exposes only safe reasons for unmeasured routes, cleared on the next scan', () => {
+  let now = 0
+  const survey = createRouteSurvey(() => now)
+  const scan = survey.begin()
+  scan.onRouteFailure('lan', 'no_address')
+  scan.onRouteFailure('iroh', 'timeout')
+  scan.onRouteFailure('webrtc', 'timeout')
+  scan.onMeasure('webrtc', 27)
+  scan.onRouteFailure('webrtc', 'closed')
+  scan.onRouteFailure('xtcp', 'private-error')
+  scan.onRouteFailure('private-route', 'timeout')
+  scan.finish()
+  assert.deepEqual(survey.snapshot().route_failures, [
+    { route: 'lan', reason: 'no_address' },
+    { route: 'iroh', reason: 'timeout' },
+    { route: 'xtcp', reason: 'unavailable' },
+  ])
+  assert.equal(survey.snapshot().routes[0].rtt_ms, 27)
+  now = 60001
+  const next = survey.begin()
+  next.onMeasure('iroh', 11)
+  next.finish()
+  assert.equal(survey.snapshot().route_failures, undefined)
+})
