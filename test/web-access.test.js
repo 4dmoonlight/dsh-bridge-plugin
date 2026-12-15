@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -23,7 +23,7 @@ function fixture(t, loginProvider = 'google', updater) {
   const originalFetch = globalThis.fetch
   const originalWebSocket = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket')
   let devices = () => ({ control_ready: true, devices: [] })
-  let diagnostics
+  let diagnostics, ping
   let disposer
 
   class FixtureWebSocket extends EventTarget {
@@ -65,6 +65,11 @@ function fixture(t, loginProvider = 'google', updater) {
     assert.equal(init.headers.authorization, 'Bearer ' + token)
     if (url === hub + '/api/v1/web/relay/enroll') return { ok: true, text: async () => '{"enrolled":true}' }
     if (url === hub + '/api/v1/web/presence') return { ok: true, text: async () => '{}' }
+    if (url === hub + '/api/v1/web/relay/ping') {
+      assert.equal(init.method, 'POST')
+      assert.deepEqual(JSON.parse(init.body), { device_id: 'peer' })
+      return ping()
+    }
     if (url === hub + '/api/v1/web/diagnostics?hours=24') {
       assert.equal(init.method, 'GET')
       return diagnostics()
@@ -104,6 +109,7 @@ function fixture(t, loginProvider = 'google', updater) {
     restart, wire, config, handlers, directory,
     setDevices: create => { devices = create },
     setDiagnostics: create => { diagnostics = create },
+    setPing: create => { ping = create },
     async call(path, body, options = {}) {
       const res = {}
       const { owner = true, origin = local, header = '1', address = '127.0.0.1' } = options
@@ -174,6 +180,73 @@ test('Google sync persists names, pins and settings and refuses to replace a cha
   assert.equal((await bridge.call('settings', settings, { origin: hub })).status, 403)
 })
 
+test('the local owner can preview a ready peer once without creating a browser lease', async t => {
+  const bridge = fixture(t)
+  const row = { device_id: 'peer', device_name: 'Mac', status: 'online', web_enabled: true, fingerprint: 'a'.repeat(64) }
+  const body = { device_id: 'peer' }
+  let supported = false, calls = 0
+  bridge.setDevices(() => ({ devices: [row], ping: supported }))
+  bridge.setPing(() => { calls++; return { ok: true, text: async () => '{"ok":true}' } })
+  assert.equal((await bridge.call('status')).body.devices[0].can_ping, undefined)
+  assert.equal((await bridge.call('latency', body)).status, 403)
+  supported = true
+  assert.equal((await bridge.call('status')).body.devices[0].can_ping, true)
+  for (const options of [{ owner: false }, { header: '' }, { origin: hub }, { address: '192.0.2.1' }]) {
+    assert.equal((await bridge.call('latency', body, options)).status, 403)
+  }
+  assert.equal((await bridge.call('latency', { ...body, address: '127.0.0.1' })).status, 400)
+  assert.equal((await bridge.call('latency', { device_id: 'other' })).status, 403)
+  assert.equal(calls, 0)
+  const [a, b] = await Promise.all([bridge.call('latency', body), bridge.call('latency', body)])
+  assert.equal(a.status, 200)
+  assert.deepEqual(a, b)
+  assert.ok(a.body.hub_rtt_ms > 0)
+  assert.equal((await bridge.call('status')).body.devices[0].hub_rtt_ms, a.body.hub_rtt_ms)
+  assert.equal(calls, 1)
+  row.status = 'offline'
+  assert.equal((await bridge.call('status')).body.devices[0].hub_rtt_ms, undefined)
+  assert.equal((await bridge.call('latency', body)).status, 403)
+})
+
+test('preview failures leave the paired device ready and do not expose Hub error details', async t => {
+  const bridge = fixture(t)
+  bridge.setDevices(() => ({ ping: true, devices: [
+    { device_id: 'peer', device_name: 'Mac', status: 'online', web_enabled: true, fingerprint: 'b'.repeat(64) },
+  ] }))
+  bridge.setPing(() => { throw Error('private-fixture-error') })
+  await bridge.call('status')
+  const res = await bridge.call('latency', { device_id: 'peer' })
+  assert.deepEqual(res, { status: 200, body: { hub_rtt_ms: null } })
+  const { devices } = (await bridge.call('status')).body
+  assert.equal(devices[0].web_enabled, true)
+  assert.equal(devices[0].hub_rtt_ms, null)
+})
+
+test('retired configuration and connection routes are unavailable even with an old profile', async t => {
+  const bridge = fixture(t)
+  bridge.config.web.vpn_routes = [{ profile: 'old', device_id: 'peer' }]
+  for (const endpoint of ['vpn', 'vpn/save', 'vpn/detail']) {
+    assert.equal(bridge.handlers.has('/api/cross-device/web/' + endpoint), false)
+  }
+  assert.doesNotMatch(JSON.stringify((await bridge.call('status')).body), /vpn/i)
+})
+
+test('the local report projects only validated byte counts from the same-account totals', async t => {
+  const bridge = fixture(t)
+  const traffic = { upload_bytes: 0, download_bytes: 5234 }
+  bridge.setDiagnostics(() => ({ ok: true, text: async () => JSON.stringify({
+    summary: [], traffic: { ...traffic, extra: 'hidden' }, recent: [
+      { event: 'route.traffic', upload_bytes: 10, download_bytes: 20, extra: 'hidden' },
+      { event: 'route.traffic', upload_bytes: -7, download_bytes: 20 },
+    ],
+  }) }))
+  const { body } = await bridge.call('diagnostics', {})
+  assert.deepEqual(body.traffic, traffic)
+  assert.equal(body.recent[0].upload_bytes, 10)
+  assert.equal(body.recent[1].download_bytes, undefined)
+  assert.doesNotMatch(JSON.stringify(body), /hidden/)
+})
+
 test('daily diagnostics require the local owner and project only known Hub metadata', async t => {
   const bridge = fixture(t)
   let reads = 0
@@ -226,37 +299,4 @@ test('only the owner on the same loopback origin can install a plugin update', a
   assert.deepEqual(installs, [])
   assert.equal((await bridge.call('update/install', { version: '0.5.0' })).status, 200)
   assert.deepEqual(installs, ['0.5.0'])
-})
-
-test('VPN preferences stay local, require a current owner origin, and survive restart', async t => {
-  const bridge = fixture(t)
-  const dir = join(bridge.directory, 'vpn', 'office')
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  writeFileSync(join(dir, 'profile.json'), JSON.stringify({ label: 'Office', private_field: 'never-export' }))
-  const device = { device_id: 'peer', device_name: 'Mac', status: 'offline', web_enabled: false }
-  bridge.setDevices(() => ({ devices: [device] }))
-  const body = { device_id: 'peer', profile: 'office' }
-  assert.equal((await bridge.call('vpn', body, { origin: 'https://other.example.test' })).status, 403)
-  assert.equal((await bridge.call('vpn', body, { owner: false })).status, 403)
-  assert.equal((await bridge.call('vpn', { ...body, profile: '../invalid' })).status, 400)
-  assert.equal((await bridge.call('vpn', { ...body, device_id: 'unknown' })).status, 404)
-  assert.deepEqual(await bridge.call('vpn', body), { status: 200, body: { ok: true } })
-  bridge.restart()
-  const { body: status } = await bridge.call('status')
-  assert.deepEqual(status.vpn_profiles, [{ id: 'office', label: 'Office', requires_setup: true }])
-  assert.equal(status.devices[0].vpn_profile, 'office')
-  assert.deepEqual(await bridge.call('vpn', { ...body, profile: '' }), { status: 200, body: { ok: true } })
-  assert.equal((await bridge.call('status')).body.devices[0].vpn_profile, '')
-})
-
-test('VPN management requires a physical signed-in owner and never sends profile details to the Hub', async t => {
-  const bridge = fixture(t)
-  for (const path of ['vpn/detail', 'vpn/save']) {
-    assert.equal((await bridge.call(path, { id: '' }, { origin: 'https://other.example.test' })).status, 403)
-    assert.equal((await bridge.call(path, { id: '' }, { owner: false })).status, 403)
-  }
-  const fresh = await bridge.call('vpn/detail', { id: '' })
-  assert.equal(fresh.status, 200); assert.match(fresh.body.profile.id, /^vpn-[a-f0-9]{10}$/)
-  assert.equal('password' in fresh.body.profile || 'psk' in fresh.body.profile, false)
-  assert.equal((await bridge.call('vpn/detail', { id: '../x' })).status, 400)
 })

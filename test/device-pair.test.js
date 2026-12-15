@@ -64,13 +64,15 @@ test('both paths enforce endpoint pins, active Google lease, grant binding and r
   assert.equal(streams, 0)
 })
 
-test('VPN is prepared before relay, pins both peers and falls back on an unavailable path', async t => {
+test('STCP prefers its authenticated endpoint and falls back to Hub after lease renewal', async t => {
   const [host, viewer] = await Promise.all([createRelayCertificate(), createRelayCertificate()])
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const abort = new AbortController()
   t.after(() => abort.abort())
-  const service = createPairedHost({ certificate: host, peer: () => viewer, target: { accept() {} }, signal: abort.signal })
+  const service = createPairedHost({ certificate: host, peer: () => viewer, target: { accept() {}, renew: () => true }, signal: abort.signal })
   const port = await service.listen(0)
   const lease = { lease_id: 'q'.repeat(32), viewer_id: 'viewer', expires_at: Date.now() + 60000,
+    renewable: true, viewer_fingerprint: viewer.fingerprint,
     authority: 'c'.repeat(32) + '.dsh-relay.localhost:40000', grant_hash: 'F'.repeat(43) }
   service.add(lease)
   const connectHost = async () => {
@@ -82,18 +84,19 @@ test('VPN is prepared before relay, pins both peers and falls back on an unavail
   const history = {}
   const common = { certificate: viewer, peer: host, lease, history, signal: abort.signal,
     relay: async () => { relayUses++; return connectHost() } }
-  const direct = await dialPaired({ ...common, vpn: connectHost })
-  assert.equal(history.lastRoute, 'vpn')
+  const direct = await dialPaired({ ...common, stcp: connectHost })
+  assert.equal(history.lastRoute, 'frp')
   assert.equal(relayUses, 0)
   direct.destroy()
-  const fallback = await dialPaired({ ...common, vpn: async () => { throw Error('vpn_unavailable') } })
+  assert.equal(service.renew(lease.lease_id, lease.expires_at + 60_000), true)
+  t.mock.timers.setTime(lease.expires_at + 1)
+  const fallback = await dialPaired({ ...common, stcp: async () => { throw Error('frp_timeout') } })
   assert.equal(history.lastRoute, 'hub')
-  assert.equal(history.reason, 'vpn_unavailable')
+  assert.equal(history.reason, 'timeout')
   assert.equal(relayUses, 1)
   fallback.destroy()
-  const policyFallback = await dialPaired({ ...common, peer: { ...host, endpoint: '127.0.0.1:' + port },
-    vpn: async () => { throw Error('vpn_route_policy') } })
+  const recovered = await dialPaired({ ...common, peer: { ...host, endpoint: '127.0.0.1:' + port } })
   assert.equal(history.lastRoute, 'frp')
-  assert.equal(history.reason, 'vpn_route_policy')
-  policyFallback.destroy()
+  assert.equal(history.reason, undefined)
+  recovered.destroy()
 })

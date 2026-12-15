@@ -18,7 +18,7 @@ test('connection reports use redacted fields and stable IDs after a lost acknowl
   t.after(() => reporter.close())
   const log = connectionLog(dir, undefined, reporter.add)
   const secret = 'private-fixture-value'
-  const routes = ['lan', 'ipv6', 'tailcat', 'xtcp', 'webrtc', 'iroh', 'frp', 'hub', 'vpn']
+  const routes = ['lan', 'ipv6', 'tailcat', 'xtcp', 'webrtc', 'iroh', 'frp', 'hub']
   for (const route of routes) {
     log('route.failed', { route, leaseId: secret, token: secret, url: secret, reason: 'no_address', elapsed: 4.5 })
   }
@@ -74,4 +74,40 @@ test('old Hubs, queue overload, concurrent flushes and identity disposal are iso
   reporter.add({ event: 'host.ready' })
   await reporter.flush()
   assert.equal(batches.length, 1)
+})
+
+test('only traffic-capable Hubs get byte deltas even around retries or a capability downgrade', async t => {
+  const sent = []
+  let fail = false
+  const reporter = createConnectionReporter(async body => {
+    sent.push(body.events)
+    if (fail) throw Error('offline')
+    return { ok: true }
+  })
+  t.after(() => reporter.close())
+  const usage = { event: 'route.traffic', route: 'hub', upload_bytes: 1, download_bytes: 2 }
+  reporter.add(usage)
+  reporter.add({ event: 'host.ready' })
+  reporter.enable(true)
+  reporter.add(usage)
+  await reporter.flush()
+  assert.deepEqual(sent[0].map(e => e.event), ['host.ready'])
+  reporter.enable(true, true)
+  reporter.add(usage)
+  reporter.add({ event: 'view.opened' })
+  fail = true
+  await reporter.flush()
+  fail = false
+  await reporter.flush()
+  assert.equal(sent[1][0].event, 'route.traffic')
+  assert.deepEqual(sent[1], sent[2])
+  reporter.add(usage)
+  reporter.add({ event: 'route.measured' })
+  fail = true
+  const pending = reporter.flush()
+  reporter.enable(true, false)
+  await pending
+  fail = false
+  await reporter.flush()
+  assert.deepEqual(sent.at(-1).map(e => e.event), ['route.measured'])
 })

@@ -5,15 +5,27 @@ import { once } from 'node:events'
 import { createRelayCertificate } from '../lib/relay-transport.js'
 import { createPairedHost, dialPaired } from '../lib/paired-transport.js'
 import { createMuxClient } from '../lib/relay-mux.js'
-import { addresses, localSource } from '../lib/peer-paths.js'
+import { addresses, localSource, pairedRoutes } from '../lib/peer-paths.js'
 import { frpRoutes } from '../lib/stcp.js'
-import { readBytes } from '../lib/lan-offer.js'
+import { isLanAddress, readBytes } from '../lib/lan-offer.js'
 
-test('direct endpoints exclude VPNs, loopback, external private subnets and scoped IPv6', () => {
+test('paired routes use only supported carriers and local address ranges', () => {
+  assert.deepEqual(pairedRoutes, ['lan', 'ipv6', 'tailcat', 'webrtc', 'iroh', 'xtcp', 'frp', 'hub'])
+  for (const address of ['10.0.0.1', '192.168.33.2', '172.16.0.5', '172.31.0.6', 'fd00::5', 'FC00::1']) {
+    assert.equal(isLanAddress(address), true)
+  }
+  for (const address of ['0.0.0.0', '::', '127.0.0.1', '203.0.113.1', '172.32.0.1', 'fe80::1', 'fd00::1%en0', null]) {
+    assert.equal(isLanAddress(address), false)
+  }
+})
+
+test('direct endpoints exclude tunnel interfaces, loopback, external private subnets and scoped IPv6', () => {
   const interfaces = {
     en0: [{ address: '192.168.2.3', cidr: '192.168.2.3/24' }, { address: 'fd01::1', cidr: 'fd01::1/64' },
       { address: '2600::1', cidr: '2600::1/64' }, { address: 'fe80::1%en0', cidr: 'fe80::1%en0/64' }],
     utun2: [{ address: '10.0.1.2', cidr: '10.0.1.2/24' }],
+    wg0: [{ address: '2600::2', cidr: '2600::2/64' }],
+    tailscale0: [{ address: '10.2.0.1', cidr: '10.2.0.1/16' }],
     lo0: [{ address: '127.0.0.1', cidr: '127.0.0.1/8', internal: true }],
   }
   const local = addresses('lan', interfaces)

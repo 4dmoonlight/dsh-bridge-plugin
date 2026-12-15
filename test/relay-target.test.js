@@ -191,7 +191,7 @@ test('authenticated view reports only the route of this stream across failover',
   const lease = createLease()
   assert.equal((await f.request(lease, 'GET', CONTEXT)).status, 401)
   const headers = { Cookie: await redeem(f, lease), 'X-Route': 'forged' }
-  for (const route of ['vpn', 'frp', 'hub', 'portal', undefined]) {
+  for (const route of ['lan', 'ipv6', 'xtcp', 'tailcat', 'webrtc', 'iroh', 'frp', 'hub', 'portal', undefined]) {
     const reply = await f.request(lease, 'GET', CONTEXT + '?route=forged', { headers, route })
     assert.equal(reply.status, 200)
     assert.equal(reply.headers['cache-control'], 'no-store')

@@ -8,7 +8,6 @@ import { createRelayCertificate } from '../lib/relay-transport.js'
 import { createPairedHost, dialPaired } from '../lib/paired-transport.js'
 import { createMuxClient } from '../lib/relay-mux.js'
 import { readBytes } from '../lib/lan-offer.js'
-import { vpnDialer } from '../lib/vpn.js'
 
 test('rank by RTT, ignoring startup cost and cancelling hung or slower candidates', async () => {
   const failures = [], signals = new Map()
@@ -46,7 +45,7 @@ test('a failed or tied challenger leaves the current carrier in place', async ()
   assert.equal(winner.socket, undefined)
 })
 
-test('pinned paths including VPN and Hub are measured separately, switching drains old streams', { timeout: 18000 }, async t => {
+test('pinned paths including XTCP and Hub are measured separately, switching drains old streams', { timeout: 18000 }, async t => {
   for (const name of ['DSH_BRIDGE_GO_BIN', 'DSH_BRIDGE_IROH_BIN']) {
     const old = process.env[name]
     process.env[name] = '/nonexistent/test-helper'
@@ -59,7 +58,6 @@ test('pinned paths including VPN and Hub are measured separately, switching drai
   const events = [], received = []
   const log = (event, fields) => events.push({ event, ...fields })
   const target = createPairedHost({ certificate: host, signal: stop.signal, peer: () => viewer, log,
-    addressFor: () => '127.0.0.1',
     target: { accept(_info, stream, route) { received.push(route); stream.pipe(stream) } } })
   t.after(() => stop.abort())
   target.add(lease)
@@ -78,14 +76,12 @@ test('pinned paths including VPN and Hub are measured separately, switching drai
     peer: host, certificate: viewer, lease, signal, current, history, log,
     relay: (s, negotiate) => tcp(negotiate ? probe : hub, s),
     xtcp: s => tcp(xtcp, s), stcp: s => tcp(frp, s),
-    vpn: vpnDialer({ mode: 'system', interface: 'utun3', targets: { [host.fingerprint]: '10.0.0.2' } }, host,
-      { listServices: async () => [], checkRoute() {}, connect: (_iface, _ip, port, s) => tcp(port, s) }),
   })
   const mux = createMuxClient(dial)
   t.after(() => mux.close())
   await mux.ready()
   const measured = events.filter(e => e.event === 'route.measured')
-  for (const route of ['hub', 'frp', 'xtcp', 'vpn']) {
+  for (const route of ['hub', 'frp', 'xtcp']) {
     assert.ok(measured.some(e => e.route === route), JSON.stringify(events))
   }
   assert.equal(history.rtt, Math.min(...measured.map(e => e.rtt)))

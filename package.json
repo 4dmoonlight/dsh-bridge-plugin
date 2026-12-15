@@ -1,6 +1,6 @@
 {
   "name": "dsh-cross-device",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "通过 Google 账号同步跨设备连接配置，打开原版 DSH Web",
   "license": "MIT",
   "type": "module",
@@ -16,7 +16,6 @@
   },
   "files": [
     "lib/**/*.js",
-    "lib/vpn-tools/store-profile.pl",
     "lib/deployment.json",
     "lib/transport-assets.json",
     "cordis.patch.yml",

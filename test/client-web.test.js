@@ -108,14 +108,14 @@ function mount(t, route, options = {}) {
     assert.equal(listeners.size, 0)
     for (const { url, path, init, body } of requests) {
       const targetUpdate = url === targetCheck || url === targetInstall
-      if (!targetUpdate && url !== contextUrl) assert.match(url, /^\/api\/cross-device\/web\/(?:status|settings|diagnostics|open|revoke|vpn(?:\/(?:detail|save))?|update\/(?:check|install)|google\/start)$/)
+      if (!targetUpdate && url !== contextUrl) assert.match(url, /^\/api\/cross-device\/web\/(?:status|settings|diagnostics|latency|open|revoke|update\/(?:check|install)|google\/start)$/)
       if (targetUpdate) assert.equal(init.method, 'POST')
       assert.equal(init.headers['x-cross-device'], '1')
       assert.equal(init.mode, 'same-origin')
       assert.equal(init.credentials, 'same-origin')
       assert.equal(init.redirect, 'error')
       assert.equal(init.cache, 'no-store')
-      assert.equal(init.referrerPolicy, targetUpdate || [googleStart, '/web/revoke', '/web/settings', '/web/diagnostics', '/web/update/install', '/web/vpn', '/web/vpn/detail', '/web/vpn/save'].includes(path) ? 'origin' : undefined)
+      assert.equal(init.referrerPolicy, targetUpdate || [googleStart, '/web/revoke', '/web/settings', '/web/diagnostics', '/web/latency', '/web/update/install'].includes(path) ? 'origin' : undefined)
       assert.equal(init.headers.authorization, undefined)
       if (init.method === 'POST') {
         assert.equal(init.headers['content-type'], 'application/json')
@@ -153,11 +153,11 @@ function popup() {
 }
 
 test('remote panel follows the live route and explains when an older target cannot report versions', async t => {
-  let reply = { view: 'remote', route: 'vpn' }
+  let reply = { view: 'remote', route: 'lan' }
   const panel = mount(t, ({ url }) => { assert.equal(url, contextUrl); return reply }, { origin: new URL(entry).origin })
   panel.render()
   let tree = await panel.settle()
-  assert.match(text(tree), /正在远程控制这台 Mac.*VPN（局域网直连）/)
+  assert.match(text(tree), /正在远程控制这台 Mac.*局域网直连/)
   assert.match(text(tree), /受控 Mac 未提供插件版本/)
   assert.doesNotMatch(text(tree), /Google|撤销设备|高级设置|404/)
   assert.equal(nodes(tree, 'button').length, 0)
@@ -174,9 +174,9 @@ test('remote panel follows the live route and explains when an older target cann
   panel.tick()
   tree = await panel.settle()
   assert.match(text(tree), /暂时无法确认.*重新获取线路/)
-  reply = { view: 'remote', route: 'vpn' }
+  reply = { view: 'remote', route: 'lan' }
   button(tree, '重新获取线路').props.onClick()
-  assert.match(text(await panel.settle()), /当前连接线路：VPN/)
+  assert.match(text(await panel.settle()), /当前连接线路：局域网直连/)
   for (const legacyReply of [{ http: 404 }, { view: 'local' }]) {
     reply = legacyReply
     panel.tick()
@@ -214,7 +214,7 @@ test('shows only same-account Web presence and handles polling, focus, and retry
   assert.doesNotMatch(JSON.stringify(tree), /hidden-/)
   assert.match(text(tree), /2 \/ 3 在线/)
   assert.deepEqual(nodes(tree, 'li').map(text), ['远程设备在线打开 Web', '离线设备离线打开 Web', '未开设备在线远程连接未就绪打开 Web'])
-  assert.equal(nodes(tree, 'select').length, 0) // No VPN profiles or account route settings.
+  assert.equal(nodes(tree, 'select').length, 0)
   assert.equal(button(tree, '撤销设备'), undefined)
   assert.deepEqual(nodes(tree, 'li').map((row) => button(row, '打开 Web').props.disabled), [false, true, true])
   for (const row of nodes(tree, 'li').slice(1)) button(row, '打开 Web').props.onClick()
@@ -556,70 +556,6 @@ test('enrolled Mac keeps Web access visible and requires confirmation inside mor
   assert.match(text(empty), /尚未发现同账号的其他设备/)
 })
 
-test('VPN selector changes only the chosen device via the owner-side API', async t => {
-  const profiles = [{ id: 'office', label: 'Office VPN' }]
-  let chosen = ''
-  const panel = mount(t, ({ path, body }) => {
-    if (path === '/web/status') return status({ vpn_profiles: profiles, devices: [
-      { ...peer, vpn_profile: chosen }, { ...peer, device_id: 'other', device_name: 'Other Mac' },
-    ] })
-    assert.equal(path, '/web/vpn')
-    assert.deepEqual(JSON.parse(JSON.stringify(body)), { profile: 'office', device_id: 'peer' })
-    chosen = body.profile
-    return { ok: true }
-  })
-  panel.render()
-  const selects = nodes(await panel.settle(), 'select')
-  assert.equal(selects.length, 2)
-  selects[0].props.onChange({ target: { value: 'office' } })
-  await panel.settle()
-  assert.deepEqual(nodes(await panel.settle(), 'select').map(s => s.props.value), ['office', ''])
-})
-
-test('owner edits a migrated profile and creates a system VPN profile with only an interface and peer addresses', async t => {
-  const pin = 'b'.repeat(64)
-  const serviceId = '11111111-1111-4111-8111-111111111111'
-  const fields = { id: 'office', label: 'Office', mode: 'legacy', interface: '', serviceId: '', revision: 'v1',
-    interfaces: [{ id: serviceId, name: 'Office VPN', interface: 'utun3' }, { id: '', name: '', interface: 'ppp0' }],
-    targets: { [pin]: 'studio.example.test' } }
-  const saved = []
-  const panel = mount(t, ({ path, body }) => {
-    if (path === '/web/status') return status({ vpn_profiles: [{ id: 'office', label: 'Office' }] })
-    if (path === '/web/vpn/detail') return { peers: [{ fingerprint: pin, device_id: 'peer' }],
-      profile: body.id ? fields : { ...fields, id: 'vpn-new', label: '', mode: 'system', revision: '', targets: {} } }
-    assert.equal(path, '/web/vpn/save'); saved.push(body); return { ok: true }
-  })
-  panel.render()
-  let tree = await panel.settle()
-  button(tree, '管理 VPN 配置').props.onClick()
-  button(panel.render(), 'Office · 查看或编辑').props.onClick()
-  tree = await panel.settle()
-  assert.match(text(tree), /请选择已连接的系统 VPN 接口/)
-  assert.equal(input(tree, 'Mac 内网 IP 地址').props.value, 'studio.example.test')
-  assert.equal(button(tree, '保存配置').props.disabled, true)
-  assert.match(JSON.stringify(tree), /Office VPN（utun3）/)
-  function choose(value) {
-    nodes(panel.render(), 'select').find(s => s.props['aria-label'] === '已连接的系统 VPN 接口').props.onChange({ target: { value } })
-  }
-  choose('utun3')
-  change(panel.render(), '配置名称', 'Office 2')
-  change(panel.render(), 'Mac 内网 IP 地址', '10.20.30.40')
-  button(panel.render(), '保存配置').props.onClick()
-  tree = await panel.settle()
-  assert.deepEqual(JSON.parse(JSON.stringify(saved[0])), { id: 'office', label: 'Office 2', revision: 'v1', interface: 'utun3', serviceId, targets: { [pin]: '10.20.30.40' } })
-  button(tree, '添加 VPN 配置').props.onClick()
-  tree = await panel.settle()
-  assert.equal(button(tree, '保存配置').props.disabled, true)
-  choose('ppp0')
-  const split = nodes(panel.render(), 'label').find(label => label.children.includes('允许其他应用使用系统 VPN 的内网分流路由'))
-  nodes(split, 'input')[0].props.onChange({ target: { checked: true } })
-  assert.match(JSON.stringify(panel.render()), /重新连接 VPN 后请核对接口编号/)
-  for (const [label, value] of [['配置名称', 'Second'], ['设备证书指纹（SHA-256）', pin], ['Mac 内网 IP 地址', 'fd00::2']]) change(panel.render(), label, value)
-  button(panel.render(), '保存配置').props.onClick()
-  await panel.settle()
-  assert.deepEqual(JSON.parse(JSON.stringify(saved[1])), { id: 'vpn-new', label: 'Second', revision: '', interface: 'ppp0', serviceId: '', allowPrivateRoutes: true, targets: { [pin]: 'fd00::2' } })
-})
-
 test('device and remote route panels suspend reads in the background and catch up once on return', async t => {
   for (const origin of [localOrigin, new URL(entry).origin]) {
     const panel = mount(t, () => origin === localOrigin ? status() : { view: 'remote', route: 'frp' }, { origin })
@@ -655,6 +591,45 @@ test('a mounted panel hidden by the host resumes on expansion', async t => {
   panel.showPanel(true)
   await panel.settle()
   assert.equal(panel.requests.length, 2)
+})
+
+test('an upgraded client waits for the local runtime before requesting diagnostics or offering paths', async t => {
+  const plugin_update = { current: '0.4.9', installed: '0.5.3' }
+  const panel = mount(t, ({ path }) => {
+    if (path === '/web/status') return status({ plugin_update, connection_settings: { route: 'auto', revision: 1 } })
+    assert.equal(path, '/web/diagnostics')
+    return { opened: 0, failed: 0, fallback: 0, recent: [] }
+  }, { origin: 'http://127.0.0.1:3080' })
+  panel.render()
+  let tree = await panel.settle()
+  assert.match(text(tree), /已安装 0\.5\.3，本机仍在运行 0\.4\.9。请重启 DSH Web/)
+  assert.doesNotMatch(text(tree), /刷新诊断|本机首选线路|最低延迟|HTTP 404/)
+  assert.equal(panel.requests.length, 1)
+  plugin_update.current = '0.5.3'
+  panel.focus()
+  tree = await panel.settle()
+  assert.doesNotMatch(text(tree), /请重启 DSH/)
+  const rows = nodes(tree, 'label').filter(row => row.props.className?.includes('route-option'))
+  assert.deepEqual(rows.map(row => nodes(row, 'select')[0].props['aria-label']), ['同账号连接方式', '本机首选线路'])
+  button(tree, '连接诊断（近 24 小时）').props.onClick()
+  assert.match(text(await panel.settle()), /近 24 小时没有上报记录/)
+})
+
+test('a missing local diagnostic route explains restart and permits a successful retry', async t => {
+  let missing = true
+  const panel = mount(t, ({ path }) => {
+    if (path === '/web/status') return status()
+    return missing ? { http: 404 } : { opened: 1, failed: 0, fallback: 0, recent: [] }
+  }, { origin: 'http://localhost:3080' })
+  panel.render()
+  button(await panel.settle(), '连接诊断（近 24 小时）').props.onClick()
+  const tree = await panel.settle()
+  assert.match(text(tree), /本机诊断接口未加载。请重启 DSH Web/)
+  const diagnostics = nodes(tree, 'section').find(section => section.props['aria-label'] === '连接诊断')
+  assert.doesNotMatch(text(diagnostics), /HTTP 404|升级 Hub/)
+  missing = false
+  button(tree, '刷新诊断').props.onClick()
+  assert.match(text(await panel.settle()), /连接成功 1 次/)
 })
 
 test('local connection diagnostics load only on demand and expose distinct event and view counts', async t => {
@@ -698,6 +673,57 @@ test('local connection diagnostics load only on demand and expose distinct event
   assert.doesNotMatch(text(tree), /刷新诊断|连接成功 2 次/)
 })
 
+test('a device preview measures via Hub without opening a view or blocking Open Web', async t => {
+  const result = deferred()
+  const panel = mount(t, ({ path, body }) => {
+    if (path === '/web/status') return status({ devices: [{ ...peer, can_ping: true }] })
+    assert.equal(path, '/web/latency')
+    assert.deepEqual(body, { device_id: 'peer' })
+    return result.promise
+  }, { origin: 'http://localhost:3080' })
+  panel.render()
+  const first = await panel.settle()
+  assert.match(text(first), /测量中…/)
+  assert.equal(open(first).props.disabled, false)
+  result.resolve({ hub_rtt_ms: 78 })
+  assert.match(text(await panel.settle()), /78 ms经 Hub/)
+  assert.deepEqual(panel.requests.map(r => r.path), ['/web/status', '/web/latency'])
+})
+
+test('connected devices use the actual RTT and per-view byte counts, not the preflight', async t => {
+  const panel = mount(t, () => status({ devices: [{ ...peer, can_ping: true, hub_rtt_ms: 94, route: 'iroh',
+    diagnostics: { last_route: 'iroh', elapsed_ms: 200, rtt_ms: 16, upload_bytes: 721, download_bytes: 1250000 } }] }),
+  { origin: 'http://localhost:3080' })
+  panel.render()
+  const tree = await panel.settle()
+  assert.match(text(tree), /16 msiroh QUIC.*本次连接上传 721 B下载 1.3 MB/)
+  assert.doesNotMatch(text(tree), /94 ms/)
+  assert.equal(panel.requests.length, 1)
+})
+
+test('a missing preview result never shows zero or disables the device', async t => {
+  const panel = mount(t, () => status({ devices: [{ ...peer, can_ping: true, hub_rtt_ms: null }] }),
+    { origin: 'http://localhost:3080' })
+  panel.render()
+  const tree = await panel.settle()
+  assert.match(text(tree), /暂无数据/)
+  assert.doesNotMatch(text(tree), /0 ms/)
+  assert.equal(open(tree).props.disabled, false)
+  assert.equal(panel.requests.length, 1)
+})
+
+test('24-hour totals come from the Hub even if the list contains only one traffic sample', async t => {
+  const panel = mount(t, ({ path }) => path === '/web/status' ? status() : {
+    opened: 3, failed: 2, fallback: 1, traffic: { upload_bytes: 2000000, download_bytes: 8000000 },
+    recent: [{ event: 'route.traffic', route: 'hub', upload_bytes: 100, download_bytes: 3000 }],
+  }, { origin: 'http://localhost:3080' })
+  panel.render()
+  button(await panel.settle(), '连接诊断（近 24 小时）').props.onClick()
+  const tree = await panel.settle()
+  assert.match(text(tree), /已上报总流量10 MB上传2 MB下载8 MB/)
+  assert.match(text(tree), /连接流量 · Hub 中继.*上传 100 B下载 3 KB/)
+})
+
 test('device summaries distinguish measured round-trip latency from connection setup time', async t => {
   const panel = mount(t, () => status({ devices: [
     { ...peer, route: 'lan', diagnostics: { last_route: 'lan', rtt_ms: 0, elapsed_ms: 340, connection_id: 'a'.repeat(24) } },
@@ -714,7 +740,7 @@ test('the account route changes through settings and the old local controls are 
   let settings = { route: 'auto', revision: 0 }
   const routeSelect = tree => nodes(tree, 'select').find(s => s.props['aria-label'] === '同账号连接方式')
   const panel = mount(t, ({ path, body }) => {
-    if (path === '/web/status') return status({ connection_settings: settings, vpn_profiles: [{ id: 'office', label: 'Office' }] })
+    if (path === '/web/status') return status({ connection_settings: settings })
     assert.equal(path, '/web/settings')
     assert.deepEqual(body, { route: 'hub', revision: 0 })
     settings = { route: 'hub', revision: 1 }
@@ -734,7 +760,6 @@ test('the account route changes through settings and the old local controls are 
   assert.equal(routeSelect(tree).props.value, 'hub')
   assert.equal(preferred(tree), undefined)
   assert.doesNotMatch(text(tree), /每 10 分钟复测/)
-  assert.equal(nodes(tree, 'select').find(s => s.props['aria-label']?.endsWith(' 的 VPN 配置')).props.disabled, true)
 })
 
 test('a newer plugin prompts before installation, offers a manual link, and can be dismissed and reopened', async t => {
@@ -804,7 +829,7 @@ test('paired update commands run on the controlled Mac and keep its running vers
 
 test('version status distinguishes a missing release, a failed check, and a stale target connection', async t => {
   let update = { current: '0.4.1', latest: null, checked: 1, can_install: false }
-  const context = () => ({ view: 'remote', route: 'vpn', plugin_update: update })
+  const context = () => ({ view: 'remote', route: 'lan', plugin_update: update })
   let offline = false
   const panel = mount(t, ({ url }) => {
     assert.equal(url, contextUrl)

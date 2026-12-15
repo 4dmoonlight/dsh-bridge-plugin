@@ -28,5 +28,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Verify macOS VPN sockets and routing
-        run: node --test test/system-vpn-*.test.js test/vpn*.test.js
+      - name: Verify macOS routing and traffic accounting
+        run: node --test test/peer-paths.test.js test/route-latency.test.js test/traffic.test.js
