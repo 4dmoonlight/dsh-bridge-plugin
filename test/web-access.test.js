@@ -23,7 +23,7 @@ function fixture(t, loginProvider = 'google', updater) {
   const originalFetch = globalThis.fetch
   const originalWebSocket = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket')
   let devices = () => ({ control_ready: true, devices: [] })
-  let diagnostics, ping
+  let diagnostics, ping, preview
   let disposer
 
   class FixtureWebSocket extends EventTarget {
@@ -65,6 +65,11 @@ function fixture(t, loginProvider = 'google', updater) {
     assert.equal(init.headers.authorization, 'Bearer ' + token)
     if (url === hub + '/api/v1/web/relay/enroll') return { ok: true, text: async () => '{"enrolled":true}' }
     if (url === hub + '/api/v1/web/presence') return { ok: true, text: async () => '{}' }
+    if (url === hub + '/api/v1/web/relay/preview') {
+      assert.equal(init.method, 'POST')
+      assert.deepEqual(JSON.parse(init.body), { device_id: 'peer' })
+      return preview(init.signal)
+    }
     if (url === hub + '/api/v1/web/relay/ping') {
       assert.equal(init.method, 'POST')
       assert.deepEqual(JSON.parse(init.body), { device_id: 'peer' })
@@ -109,6 +114,7 @@ function fixture(t, loginProvider = 'google', updater) {
     restart, wire, config, handlers, directory,
     setDevices: create => { devices = create },
     setDiagnostics: create => { diagnostics = create },
+    setPreview: create => { preview = create },
     setPing: create => { ping = create },
     async call(path, body, options = {}) {
       const res = {}
@@ -159,15 +165,15 @@ test('first ciphertext arriving with the connected notification survives rendezv
 })
 
 
-test('Google sync persists names, pins and settings and refuses to replace a changed key', async t => {
+test('Google sync persists names and pins, ignores legacy settings and refuses to replace a changed key', async t => {
   const bridge = fixture(t)
   const row = { device_id: 'peer', device_name: 'Mac', status: 'online', web_enabled: true, fingerprint: 'a'.repeat(64) }
   const settings = { route: 'hub', revision: 2 }
   bridge.setDevices(() => ({ devices: [row], connection_settings: settings }))
   const status = await bridge.call('status')
-  assert.deepEqual(status.body.connection_settings, settings)
+  assert.equal(status.body.connection_settings, undefined)
   assert.equal(status.body.devices[0].paired, true)
-  assert.deepEqual(bridge.config.web.connection_settings, settings)
+  assert.equal(bridge.config.web.connection_settings, undefined)
   assert.equal(bridge.config.web.paired_peers[0].device_name, 'Mac')
   bridge.restart()
   row.fingerprint = 'b'.repeat(64)
@@ -177,7 +183,7 @@ test('Google sync persists names, pins and settings and refuses to replace a cha
     assert.equal(bridge.handlers.has('/api/cross-device/web/' + route), false)
   }
   assert.equal((await bridge.sent('host')).frame.portal_access, undefined)
-  assert.equal((await bridge.call('settings', settings, { origin: hub })).status, 403)
+  assert.equal(bridge.handlers.has('/api/cross-device/web/settings'), false)
 })
 
 test('the local owner can preview a ready peer once without creating a browser lease', async t => {
@@ -199,7 +205,9 @@ test('the local owner can preview a ready peer once without creating a browser l
   assert.equal(calls, 0)
   const [a, b] = await Promise.all([bridge.call('latency', body), bridge.call('latency', body)])
   assert.equal(a.status, 200)
-  assert.deepEqual(a, b)
+  assert.deepEqual(a.body.routes, b.body.routes)
+  assert.equal(a.body.route_preview, false)
+  assert.ok(a.body.retry_ms > 0)
   assert.ok(a.body.hub_rtt_ms > 0)
   assert.equal((await bridge.call('status')).body.devices[0].hub_rtt_ms, a.body.hub_rtt_ms)
   assert.equal(calls, 1)
@@ -216,7 +224,9 @@ test('preview failures leave the paired device ready and do not expose Hub error
   bridge.setPing(() => { throw Error('private-fixture-error') })
   await bridge.call('status')
   const res = await bridge.call('latency', { device_id: 'peer' })
-  assert.deepEqual(res, { status: 200, body: { hub_rtt_ms: null } })
+  assert.equal(res.status, 200)
+  assert.equal(res.body.hub_rtt_ms, null)
+  assert.deepEqual(res.body.routes, [])
   const { devices } = (await bridge.call('status')).body
   assert.equal(devices[0].web_enabled, true)
   assert.equal(devices[0].hub_rtt_ms, null)
@@ -283,8 +293,7 @@ test('daily diagnostics require the local owner and project only known Hub metad
 
 test('a legacy identity cannot write account connection settings', async t => {
   const bridge = fixture(t, 'legacy')
-  const denied = await bridge.call('settings', { route: 'hub', revision: 0 })
-  assert.equal(denied.body.error.code, 'google_binding_required')
+  assert.equal(bridge.handlers.has('/api/cross-device/web/settings'), false)
   assert.equal(bridge.config.web.connection_settings, undefined)
 })
 
@@ -299,4 +308,45 @@ test('only the owner on the same loopback origin can install a plugin update', a
   assert.deepEqual(installs, [])
   assert.equal((await bridge.call('update/install', { version: '0.5.0' })).status, 200)
   assert.deepEqual(installs, ['0.5.0'])
+})
+
+test('a latency-incapable peer falls back to one Hub ping, not an unverified direct connection', async t => {
+  const bridge = fixture(t)
+  const row = { device_id: 'peer', device_name: 'Mac', status: 'online', web_enabled: true, fingerprint: 'a'.repeat(64) }
+  bridge.setDevices(() => ({ devices: [row], route_preview: true, ping: true }))
+  let previews = 0, pings = 0
+  bridge.setPreview(() => {
+    previews++
+    return { ok: false, status: 409, text: async () => '{"error":{"code":"preview_unsupported"}}' }
+  })
+  bridge.setPing(() => { pings++; return { ok: true, text: async () => '{"ok":true}' } })
+  assert.equal((await bridge.call('status')).body.devices[0].route_preview, true)
+  const { body } = await bridge.call('latency', { device_id: 'peer' })
+  assert.equal(body.route_preview, false)
+  assert.deepEqual(body.routes, [{ route: 'hub', rtt_ms: body.hub_rtt_ms }])
+  assert.equal((await bridge.call('status')).body.devices[0].route_preview, false)
+  assert.deepEqual([previews, pings], [1, 1])
+})
+
+test('a preview is local only, deduplicated, and aborted when a target leaves the directory', async t => {
+  const bridge = fixture(t)
+  const row = { device_id: 'peer', device_name: 'Mac', status: 'online', web_enabled: true, fingerprint: 'a'.repeat(64) }
+  bridge.setDevices(() => ({ devices: [row], route_preview: true, ping: true }))
+  let count = 0, cancelled = false
+  bridge.setPreview(signal => new Promise((resolve, reject) => {
+    count++
+    signal.addEventListener('abort', () => { cancelled = true; reject(signal.reason) }, { once: true })
+  }))
+  const request = { device_id: 'peer' }
+  await bridge.call('status')
+  assert.equal((await bridge.call('latency', request, { origin: hub })).status, 403)
+  assert.equal(count, 0)
+  const pending = Promise.all([bridge.call('latency', request), bridge.call('latency', request)])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(count, 1)
+  row.status = 'offline'
+  await bridge.call('status')
+  assert.equal(cancelled, true)
+  for (const res of await pending) assert.equal(res.status, 409)
+  assert.ok(!bridge.wire.some(item => item.frame.type === 'viewer'))
 })

@@ -33,7 +33,7 @@ function mount(t, route, options = {}) {
   // The unbuilt plugin only talks to the loader, React hooks and browser APIs.
   // This deliberately small harness keeps all effects and navigation offline.
   const registrations = new Map(), hooks = new Map(), listeners = new Map(), timers = new Set(), requests = []
-  let frame, effects, writes = 0, stopped = false
+  let frame, effects, mounted, writes = 0, stopped = false
   let panelVisible = !options.collapsed, intersect
   const react = {
     createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
@@ -43,24 +43,32 @@ function mount(t, route, options = {}) {
     },
     useRef: (current) => hook(() => ({ current })),
     useCallback: (callback) => hook(() => ({ callback })).callback,
-    useEffect(effect) {
-      hook(() => { const slot = {}; effects.push(() => { slot.cleanup = effect() }); return slot })
+    useEffect(effect, deps) {
+      const slot = hook(() => ({}))
+      if (deps && slot.deps?.length === deps.length && deps.every((item, i) => Object.is(item, slot.deps[i]))) return
+      slot.deps = deps
+      effects.push(() => { slot.cleanup?.(); slot.cleanup = effect() })
     },
   }
   function hook(create) { const index = frame.cursor++; return frame.slots[index] ??= create() }
-  function expand(node) {
+  function expand(node, parent = '') {
     if (!node || typeof node !== 'object') return node
     if (typeof node.type === 'function') {
-      if (!hooks.has(node.type)) hooks.set(node.type, [])
-      frame = { slots: hooks.get(node.type), cursor: 0 }
-      return expand(node.type(node.props))
+      const key = parent + '/' + node.type.name + ':' + (node.props.key || '')
+      mounted.add(key)
+      if (!hooks.has(key)) hooks.set(key, [])
+      frame = { slots: hooks.get(key), cursor: 0 }
+      return expand(node.type(node.props), key)
     }
-    if (options.collapsed && node.props.ref) node.props.ref.current = { getClientRects: () => panelVisible ? [1] : [] }
-    return { ...node, children: node.children.map(expand) }
+    if (options.collapsed && node.props.className === 'dsh-bridge') node.props.ref.current = { getClientRects: () => panelVisible ? [1] : [] }
+    if (options.menu && node.props.className === 'path-picker') node.props.ref.current = options.menu
+    return { ...node, children: node.children.map(child => expand(child, parent)) }
   }
   const window = {
     console: options.console,
     location: { origin: options.origin ?? localOrigin },
+    localStorage: options.storage,
+    innerWidth: 320, innerHeight: 600,
     IntersectionObserver: options.collapsed && class {
       constructor(cb) { intersect = cb }
       observe() {}
@@ -87,13 +95,19 @@ function mount(t, route, options = {}) {
     const code = response?.http ?? 200
     return { ok: code >= 200 && code < 300, status: code, json: async () => response?.data ?? response }
   }
-  runInNewContext(source, { window, fetch, URL, AbortController })
+  runInNewContext(source, { window, fetch, URL, AbortController, Date: options.clock || Date })
   const main = registrations.get('main')
   assert.equal(main.descriptor.key, 'cross-device')
   assert.equal(registrations.get('sidebar.panellist').descriptor.id, 'cross-device')
   function render() {
     effects = []
+    mounted = new Set()
     const tree = expand(react.createElement(main.Component))
+    for (const [key, slots] of hooks) {
+      if (mounted.has(key)) continue
+      for (const slot of slots) slot.cleanup?.()
+      hooks.delete(key)
+    }
     for (const effect of effects) effect()
     return tree
   }
@@ -108,14 +122,14 @@ function mount(t, route, options = {}) {
     assert.equal(listeners.size, 0)
     for (const { url, path, init, body } of requests) {
       const targetUpdate = url === targetCheck || url === targetInstall
-      if (!targetUpdate && url !== contextUrl) assert.match(url, /^\/api\/cross-device\/web\/(?:status|settings|diagnostics|latency|open|revoke|update\/(?:check|install)|google\/start)$/)
+      if (!targetUpdate && url !== contextUrl) assert.match(url, /^\/api\/cross-device\/web\/(?:status|diagnostics|latency|open|revoke|update\/(?:check|install)|google\/start)$/)
       if (targetUpdate) assert.equal(init.method, 'POST')
       assert.equal(init.headers['x-cross-device'], '1')
       assert.equal(init.mode, 'same-origin')
       assert.equal(init.credentials, 'same-origin')
       assert.equal(init.redirect, 'error')
       assert.equal(init.cache, 'no-store')
-      assert.equal(init.referrerPolicy, targetUpdate || [googleStart, '/web/revoke', '/web/settings', '/web/diagnostics', '/web/latency', '/web/update/install'].includes(path) ? 'origin' : undefined)
+      assert.equal(init.referrerPolicy, targetUpdate || [googleStart, '/web/revoke', '/web/diagnostics', '/web/latency', '/web/update/install'].includes(path) ? 'origin' : undefined)
       assert.equal(init.headers.authorization, undefined)
       if (init.method === 'POST') {
         assert.equal(init.headers['content-type'], 'application/json')
@@ -129,6 +143,7 @@ function mount(t, route, options = {}) {
     showPanel(value) { panelVisible = value; intersect?.([{ isIntersecting: value }]) },
     visible(value) { window.document.hidden = !value; listeners.get('visibilitychange')?.() },
     tick: () => { for (const callback of timers) callback() },
+    pointer: target => listeners.get('pointerdown')?.({ target }),
     focus: () => listeners.get('focus')?.(),
     settle: async () => { await new Promise(setImmediate); return render() },
   }
@@ -139,6 +154,10 @@ const nodes = (tree, type) => tree && typeof tree === 'object' ? [...(tree.type 
 const navigationLinks = tree => nodes(tree, 'a').filter(link => link.props.href !== '/api/relay/panel')
 const button = (tree, label) => nodes(tree, 'button').find((node) => text(node) === label || node.props['aria-label'] === label)
 const open = (tree) => button(tree, '在新标签页打开 远程设备 的 DSH Web')
+const picker = tree => nodes(tree, 'button').find(b => b.props['aria-haspopup'] === 'menu')
+const choices = tree => nodes(tree, 'button').filter(b => b.props.role === 'menuitemradio')
+const retest = tree => nodes(tree, 'button').find(b => b.props.role === 'menuitem')
+const loopback = 'http://localhost:3080'
 const google = (tree) => button(tree, '使用 Google 登录')
 const input = (tree, label) => nodes(tree, 'label').find((node) => node.children[0] === label)?.children.find((node) => node?.type === 'input')
 const change = (tree, label, value) => input(tree, label).props.onChange({ target: { value } })
@@ -213,7 +232,7 @@ test('shows only same-account Web presence and handles polling, focus, and retry
   let tree = await panel.settle()
   assert.doesNotMatch(JSON.stringify(tree), /hidden-/)
   assert.match(text(tree), /2 \/ 3 在线/)
-  assert.deepEqual(nodes(tree, 'li').map(text), ['远程设备在线打开 Web', '离线设备离线打开 Web', '未开设备在线远程连接未就绪打开 Web'])
+  assert.deepEqual(nodes(tree, 'li').map(text), ['远程设备在线自动选择打开 Web', '离线设备离线打开 Web', '未开设备在线远程连接未就绪打开 Web'])
   assert.equal(nodes(tree, 'select').length, 0)
   assert.equal(button(tree, '撤销设备'), undefined)
   assert.deepEqual(nodes(tree, 'li').map((row) => button(row, '打开 Web').props.disabled), [false, true, true])
@@ -338,7 +357,7 @@ test('Google login reserves an isolated tab on click and confirms via local stat
   panel.render()
   let tree = await panel.settle()
   const [primary] = nodes(tree, 'section')
-  assert.match(text(primary), /自动同步同账号的设备和连接设置/)
+  assert.match(text(primary), /自动同步同账号的设备/)
   assert.equal(input(primary, hubLabel), undefined)
   assert.equal(google(primary).props.disabled, false)
   assert.equal(nodes(tree, 'iframe').length, 0)
@@ -609,8 +628,10 @@ test('an upgraded client waits for the local runtime before requesting diagnosti
   panel.focus()
   tree = await panel.settle()
   assert.doesNotMatch(text(tree), /请重启 DSH/)
-  const rows = nodes(tree, 'label').filter(row => row.props.className?.includes('route-option'))
-  assert.deepEqual(rows.map(row => nodes(row, 'select')[0].props['aria-label']), ['同账号连接方式', '本机首选线路'])
+  assert.equal(text(picker(tree)), '自动选择')
+  picker(tree).props.onClick()
+  assert.doesNotMatch(choices(panel.render()).map(text).join(), /Hub 中继/)
+  assert.doesNotMatch(text(tree), /同账号连接方式|本机首选线路/)
   button(tree, '连接诊断（近 24 小时）').props.onClick()
   assert.match(text(await panel.settle()), /近 24 小时没有上报记录/)
 })
@@ -683,10 +704,10 @@ test('a device preview measures via Hub without opening a view or blocking Open 
   }, { origin: 'http://localhost:3080' })
   panel.render()
   const first = await panel.settle()
-  assert.match(text(first), /测量中…/)
+  assert.match(text(first), /测速中…/)
   assert.equal(open(first).props.disabled, false)
   result.resolve({ hub_rtt_ms: 78 })
-  assert.match(text(await panel.settle()), /78 ms经 Hub/)
+  assert.match(text(await panel.settle()), /78 ms自动 · 经 Hub/)
   assert.deepEqual(panel.requests.map(r => r.path), ['/web/status', '/web/latency'])
 })
 
@@ -736,30 +757,234 @@ test('device summaries distinguish measured round-trip latency from connection s
   assert.doesNotMatch(text(legacy), /往返延迟|undefined/)
 })
 
-test('the account route changes through settings and the old local controls are gone', async t => {
-  let settings = { route: 'auto', revision: 0 }
-  const routeSelect = tree => nodes(tree, 'select').find(s => s.props['aria-label'] === '同账号连接方式')
+test('automatic preview survives polling, preserves rounded ties and offers a cooldown-aware retest', async t => {
+  const initial = deferred(), repeat = deferred()
+  let now = 100, probes = 0
   const panel = mount(t, ({ path, body }) => {
-    if (path === '/web/status') return status({ connection_settings: settings })
-    assert.equal(path, '/web/settings')
-    assert.deepEqual(body, { route: 'hub', revision: 0 })
-    settings = { route: 'hub', revision: 1 }
-    return { ok: true }
-  })
+    if (path === '/web/status') return status({ devices: [{ ...peer, route_preview: true, can_ping: true }] })
+    assert.equal(path, '/web/latency')
+    assert.deepEqual(body, { device_id: 'peer' })
+    return ++probes === 1 ? initial.promise : repeat.promise
+  }, { origin: loopback, clock: { now: () => now } })
   panel.render()
   let tree = await panel.settle()
-  const preferred = tree => nodes(tree, 'select').find(s => s.props['aria-label'] === '本机首选线路')
-  assert.ok(preferred(tree))
-  assert.match(text(tree), /自动选择（最低延迟）.*每 10 分钟复测.*网络不稳时立即复测.*间隔始终超过 1 分钟/)
-  preferred(tree).props.onChange({ target: { value: 'tailcat' } })
-  assert.equal(preferred(panel.render()).props.value, 'tailcat')
-  assert.doesNotMatch(text(panel.render()), /每 10 分钟复测/)
-  assert.doesNotMatch(text(tree), /本机远程控制|服务器网页访问|配对卡|手动 FRP/)
-  routeSelect(tree).props.onChange({ target: { value: 'hub' } })
+  assert.match(text(picker(tree)), /测速中…自动选择/)
+  picker(tree).props.onClick()
+  panel.tick()
   tree = await panel.settle()
-  assert.equal(routeSelect(tree).props.value, 'hub')
-  assert.equal(preferred(tree), undefined)
-  assert.doesNotMatch(text(tree), /每 10 分钟复测/)
+  assert.equal(picker(tree).props['aria-expanded'], true)
+  assert.equal(panel.requests[1].init.signal.aborted, false)
+  assert.equal(retest(tree).props['aria-disabled'], true)
+  initial.resolve({ route_preview: true, retry_ms: 60_001, routes: [
+    { route: 'hub', rtt_ms: 44 }, { route: 'iroh', rtt_ms: 1 }, { route: 'lan', rtt_ms: 1 },
+    { route: 'xtcp', rtt_ms: -8 }, { route: 'hidden-value', rtt_ms: 0 }, { route: 'portal', rtt_ms: 0 },
+  ] })
+  tree = await panel.settle()
+  assert.equal(text(picker(tree)), '1 ms自动 · iroh QUIC')
+  assert.equal(choices(tree).length, 9)
+  assert.deepEqual(choices(tree).slice(0, 4).map(text), ['自动选择最低延迟', 'iroh QUIC最快1 ms', '局域网直连1 ms', 'Hub 中继44 ms'])
+  assert.deepEqual(choices(tree).filter(b => b.props['aria-checked']).map(text), ['自动选择最低延迟'])
+  assert.doesNotMatch(text(tree), /hidden-value|-8 ms|浏览器门户/)
+  now += 60_000
+  panel.tick()
+  tree = await panel.settle()
+  assert.match(text(retest(tree)), /重新测速1 秒后/)
+  retest(tree).props.onClick()
+  assert.equal(probes, 1)
+  now++
+  panel.tick()
+  tree = await panel.settle()
+  assert.equal(retest(tree).props['aria-disabled'], false)
+  assert.equal(probes, 1)
+  retest(tree).props.onClick()
+  retest(tree).props.onClick()
+  assert.equal(probes, 2)
+  assert.equal(open(panel.render()).props.disabled, false)
+  repeat.resolve({ route_preview: true, retry_ms: 56000, routes: [{ route: 'lan', rtt_ms: 6 }] })
+  tree = await panel.settle()
+  assert.equal(text(picker(tree)), '6 ms自动 · 局域网直连')
+  assert.equal(choices(tree).filter(b => text(b).includes('最快')).length, 1)
+  assert.ok(panel.requests.every(r => ['/web/status', '/web/latency'].includes(r.path)))
+})
+
+test('cache invalidation clears stale routes and rechecks once after cooldown without looping on failure', async t => {
+  const cached = { routes: [{ route: 'lan', rtt_ms: 5 }], retry_ms: 0 }
+  let survey = cached, probes = 0, now = 3000
+  const panel = mount(t, ({ path }) => {
+    if (path === '/web/status') return status({ devices: [{ ...peer, can_ping: true, route_preview: true, ...survey }] })
+    probes++
+    return { route_preview: true, routes: [], retry_ms: 60_001 }
+  }, { origin: loopback, clock: { now: () => now } })
+  panel.render()
+  assert.match(text(picker(await panel.settle())), /5 ms自动 · 局域网直连/)
+  survey = { routes: [], retry_ms: 1200 }
+  panel.tick()
+  await panel.settle()
+  assert.equal(text(picker(panel.render())), '暂无数据自动选择')
+  assert.equal(probes, 0)
+  now += 1200
+  survey = undefined
+  panel.tick()
+  await panel.settle()
+  assert.equal(probes, 1)
+  await panel.settle()
+  survey = { routes: [], retry_ms: 60_001 }
+  panel.tick()
+  await panel.settle()
+  survey = undefined
+  for (let i = 0; i < 3; i++) {
+    now += 600_001
+    panel.tick()
+    await panel.settle()
+  }
+  assert.equal(probes, 1)
+  picker(panel.render()).props.onClick()
+  retest(panel.render()).props.onClick()
+  assert.equal(probes, 2)
+})
+
+test('a hidden tab catches up once when returning after the ten-minute preview lifetime', async t => {
+  let probes = 0, now = 1000
+  const panel = mount(t, ({ path }) => {
+    if (path === '/web/status') return status({ devices: [{ ...peer, can_ping: true, route_preview: true }] })
+    return { route_preview: true, routes: [{ route: 'xtcp', rtt_ms: ++probes * 10 }], retry_ms: 60_001 }
+  }, { origin: loopback, clock: { now: () => now } })
+  panel.render()
+  await panel.settle()
+  assert.match(text(picker(await panel.settle())), /10 ms/)
+  panel.visible(false)
+  now += 600_001
+  panel.tick()
+  assert.equal(probes, 1)
+  panel.visible(true)
+  await panel.settle()
+  assert.match(text(picker(await panel.settle())), /20 ms/)
+  assert.equal(probes, 2)
+})
+
+test('local per-device choices include Hub, survive reorder and let automatic open omit preferred', async t => {
+  const values = new Map([['dsh-cross-device.preferred-path', 'tailcat']])
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key) }
+  const opened = []
+  const second = { ...peer, device_id: 'second', device_name: 'Other Mac' }
+  const devices = [peer, second]
+  const connect = () => mount(t, ({ path, body }) => {
+    if (path === '/web/status') return status({ devices, connection_settings: { route: 'hub', revision: 9 } })
+    assert.equal(path, '/web/open')
+    opened.push(body)
+    return { entry_url: entry }
+  }, { storage, origin: loopback })
+  const panel = connect()
+  panel.render()
+  let tree = await panel.settle()
+  assert.doesNotMatch(text(tree), /同账号连接方式|本机首选线路|连接设置/)
+  assert.match(text(tree), /已通过 Google 登录/)
+  assert.deepEqual(nodes(tree, 'li').map(row => text(picker(row))), ['Tailcat', 'Tailcat'])
+  assert.equal(values.has('dsh-cross-device.preferred-path'), false)
+  picker(tree).props.onClick()
+  choices(panel.render()).find(b => text(b).startsWith('Hub 中继')).props.onClick()
+  assert.deepEqual(nodes(panel.render(), 'li').map(row => text(picker(row))), ['Hub 中继', 'Tailcat'])
+  open(panel.render()).props.onClick()
+  await panel.settle()
+  panel.unmount()
+
+  devices.reverse()
+  devices.push({ ...peer, device_id: 'fresh', device_name: 'New Mac' })
+  const restored = connect()
+  restored.render()
+  tree = await restored.settle()
+  assert.deepEqual(nodes(tree, 'li').map(row => text(picker(row))), ['Tailcat', 'Hub 中继', '自动选择'])
+  picker(nodes(tree, 'li')[1]).props.onClick()
+  choices(restored.render())[0].props.onClick()
+  open(restored.render()).props.onClick()
+  tree = await restored.settle()
+  button(tree, '在新标签页打开 Other Mac 的 DSH Web').props.onClick()
+  await restored.settle()
+  assert.deepEqual(opened, [{ device_id: 'peer', preferred: 'hub' }, { device_id: 'peer' }, { device_id: 'second', preferred: 'tailcat' }])
+})
+
+test('cached empty and unavailable previews permit a manual choice without blocking Open Web', async t => {
+  const panel = mount(t, () => status({ devices: [
+    { ...peer, route_preview: true, can_ping: true, routes: [], retry_ms: 0 },
+    { ...peer, device_id: 'offline', status: 'offline', can_ping: true },
+    { ...peer, device_id: 'unpaired', paired: false, can_ping: true },
+  ] }), { origin: loopback })
+  panel.render()
+  const rows = nodes(await panel.settle(), 'li')
+  assert.equal(text(picker(rows[0])), '暂无数据自动选择')
+  assert.ok(rows.slice(1).every(row => !picker(row)))
+  picker(rows[0]).props.onClick()
+  let tree = panel.render()
+  assert.equal(text(retest(tree)), '重新测速')
+  assert.match(text(tree), /暂未测得延迟/)
+  choices(tree).find(b => text(b).startsWith('WebRTC')).props.onClick()
+  tree = panel.render()
+  assert.equal(text(picker(tree)), '暂无数据WebRTC')
+  assert.equal(open(tree).props.disabled, false)
+  assert.equal(panel.requests.length, 1)
+})
+
+test('active route telemetry stays live when choosing the next connection', async t => {
+  const active = { ...peer, route: 'iroh', route_preview: true, can_ping: true,
+    routes: [{ route: 'hub', rtt_ms: 10 }, { route: 'iroh', rtt_ms: 20 }], retry_ms: 0,
+    diagnostics: { last_route: 'iroh', rtt_ms: 15, upload_bytes: 100, download_bytes: 200 } }
+  const panel = mount(t, () => status({ devices: [active] }), { origin: loopback })
+  panel.render()
+  picker(await panel.settle()).props.onClick()
+  let tree = panel.render()
+  assert.equal(text(picker(tree)), '15 msiroh QUIC')
+  assert.match(picker(tree).props['aria-label'], /已连接/)
+  assert.match(text(tree), /已连接端到端加密/)
+  assert.deepEqual(choices(tree).slice(1, 3).map(text), ['Hub 中继最快10 ms', 'iroh QUIC15 ms'])
+  assert.equal(retest(tree), undefined)
+  assert.match(text(tree), /下次打开 Web 时生效.*本次连接上传 100 B下载 200 B/)
+  choices(tree)[1].props.onClick()
+  active.diagnostics.rtt_ms = 8
+  panel.tick()
+  tree = await panel.settle()
+  assert.equal(text(picker(tree)), '8 msiroh QUIC')
+  assert.ok(panel.requests.every(r => r.path === '/web/status'))
+})
+
+test('menu positions above a low trigger, supports keyboard navigation, focus exit and light dismissal', async t => {
+  let focused
+  const trigger = { focus: () => { focused = 'trigger' }, getBoundingClientRect: () => ({ top: 500, bottom: 540, right: 215 }) }
+  const items = [0, 1, 2].map(i => ({ focus: () => { focused = i } }))
+  const popup = { style: {}, showPopover() {}, scrollHeight: 440, offsetWidth: 284, querySelector: () => items[0] }
+  const menu = { contains: item => items.includes(item), querySelector: selector => selector === 'button' ? trigger : popup,
+    querySelectorAll: () => items }
+  const panel = mount(t, () => status(), { origin: loopback, menu })
+  panel.render()
+  await panel.settle()
+  const wrapper = () => nodes(panel.render(), 'div').find(node => node.props.className === 'path-picker')
+  function press(key) {
+    wrapper().props.onKeyDown({ key, currentTarget: menu, target: items[focused], preventDefault() {}, stopPropagation() {} })
+    panel.render()
+  }
+  press('ArrowDown')
+  assert.equal(focused, 0)
+  assert.equal(popup.style.left, '10px')
+  assert.equal(popup.style.bottom, '106px')
+  press('ArrowUp')
+  assert.equal(focused, 2)
+  press('Home')
+  assert.equal(focused, 0)
+  press('ArrowDown')
+  assert.equal(focused, 1)
+  press('End')
+  assert.equal(focused, 2)
+  press('Escape')
+  assert.equal(focused, 'trigger')
+  assert.equal(choices(panel.render()).length, 0)
+  press('ArrowDown')
+  panel.pointer(items[1])
+  assert.ok(choices(panel.render()).length)
+  panel.pointer({})
+  assert.equal(choices(panel.render()).length, 0)
+  press('ArrowDown')
+  wrapper().props.onBlur({ currentTarget: menu, relatedTarget: {} })
+  assert.equal(choices(panel.render()).length, 0)
 })
 
 test('a newer plugin prompts before installation, offers a manual link, and can be dismissed and reopened', async t => {
