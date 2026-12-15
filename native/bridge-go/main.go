@@ -22,6 +22,17 @@ type signal struct {
 	Offer  string `json:"offer,omitempty"`
 	Answer string `json:"answer,omitempty"`
 	Ready  bool   `json:"ready,omitempty"`
+	pathInfo
+}
+
+// This allowlist is the only local transport metadata sent to the plugin.
+// Never marshal a complete ICE pair, address, interface name or stats report.
+type pathInfo struct {
+	PathKind    string `json:"path_kind,omitempty"`
+	LocalType   string `json:"local_type,omitempty"`
+	RemoteType  string `json:"remote_type,omitempty"`
+	ICERTTMs    int    `json:"ice_rtt_ms,omitempty"`
+	LocalTunnel bool   `json:"local_tunnel,omitempty"`
 }
 
 func send(msg signal) error {
@@ -95,9 +106,9 @@ func main() {
 	}
 }
 
-func forward(conn io.ReadWriteCloser, input io.Reader, timer *time.Timer) error {
+func forward(conn io.ReadWriteCloser, input io.Reader, timer *time.Timer, path pathInfo) error {
 	defer conn.Close()
-	if !timer.Stop() || send(signal{Ready: true}) != nil {
+	if !timer.Stop() || send(signal{Ready: true, pathInfo: path}) != nil {
 		return errors.New("handshake cancelled")
 	}
 	done := make(chan error, 2)

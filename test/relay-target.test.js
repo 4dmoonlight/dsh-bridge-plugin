@@ -239,7 +239,7 @@ test('a certificate-paired view checks and installs the confirmed version on its
   const headers = { Cookie: entered.headers['set-cookie'].split(';')[0], Origin: VIEWER, 'Content-Type': 'application/json' }
   const body = reply => JSON.parse(reply.raw.split('\r\n\r\n')[1])
   const context = async () => body(await request('GET', CONTEXT, { headers }))
-  assert.deepEqual(await context(), { view: 'remote', route: 'frp', plugin_update: state })
+  assert.deepEqual(await context(), { view: 'remote', route: 'frp', path_kind: 'relay', plugin_update: state })
   assert.deepEqual(body(await request('POST', CHECK, { body: '{}', headers })), state)
   const stale = await request('POST', INSTALL, { body: '{"version":"1.0.0"}', headers })
   assert.equal(stale.status, 409)

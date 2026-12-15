@@ -182,13 +182,17 @@ test('remote panel follows the live route and explains when an older target cann
   assert.equal(nodes(tree, 'button').length, 0)
   assert.equal(nodes(tree, 'iframe').length, 0)
   for (const [route, label] of [['frp', 'FRP 中转'], ['hub', 'Hub 中继'], ['lan', '局域网直连'], ['ipv6', 'IPv6 直连'],
-    ['xtcp', 'FRP XTCP'], ['tailcat', 'Tailcat'], ['webrtc', 'WebRTC'], ['iroh', 'iroh QUIC'], ['untrusted text', '暂时无法确认']]) {
+    ['xtcp', 'FRP XTCP 未确认'], ['tailcat', 'Tailcat 未确认'], ['webrtc', 'WebRTC 未确认'], ['iroh', 'iroh QUIC 未确认'],
+    ['untrusted text', '暂时无法确认']]) {
     reply = { view: 'remote', route }
     panel.focus()
     tree = await panel.settle()
     assert.ok(text(tree).includes('当前连接线路：' + label))
     assert.ok(!text(tree).includes('untrusted text'))
   }
+  reply = { view: 'remote', route: 'xtcp', path_kind: 'direct' }
+  panel.focus()
+  assert.match(text(await panel.settle()), /当前连接线路：XTCP 直连/)
   reply = { http: 502 }
   panel.tick()
   tree = await panel.settle()
@@ -753,7 +757,7 @@ test('device summaries distinguish measured round-trip latency from connection s
   panel.render()
   const [direct, legacy] = nodes(await panel.settle(), 'li')
   assert.match(text(direct), /最近连接 局域网直连 · 往返延迟 0 ms · 建连耗时 340 ms/)
-  assert.match(text(legacy), /最近连接 Hub · 建连耗时 126 ms/)
+  assert.match(text(legacy), /最近连接 Hub 中继 · 建连耗时 126 ms/)
   assert.doesNotMatch(text(legacy), /往返延迟|undefined/)
 })
 
@@ -780,10 +784,10 @@ test('automatic preview survives polling, preserves rounded ties and offers a co
     { route: 'xtcp', rtt_ms: -8 }, { route: 'hidden-value', rtt_ms: 0 }, { route: 'portal', rtt_ms: 0 },
   ] })
   tree = await panel.settle()
-  assert.equal(text(picker(tree)), '1 ms自动 · iroh QUIC')
+  assert.equal(text(picker(tree)), '1 ms自动局域网直连')
   assert.equal(choices(tree).length, 9)
-  assert.deepEqual(choices(tree).slice(0, 4).map(text), ['自动选择最低延迟', 'iroh QUIC最快1 ms', '局域网直连1 ms', 'Hub 中继44 ms'])
-  assert.deepEqual(choices(tree).filter(b => b.props['aria-checked']).map(text), ['自动选择最低延迟'])
+  assert.deepEqual(choices(tree).slice(0, 4).map(text), ['自动选择直连优先', 'iroh QUIC 未确认1 ms', '局域网直连推荐1 ms', 'Hub 中继44 ms'])
+  assert.deepEqual(choices(tree).filter(b => b.props['aria-checked']).map(text), ['自动选择直连优先'])
   assert.doesNotMatch(text(tree), /hidden-value|-8 ms|浏览器门户/)
   now += 60_000
   panel.tick()
@@ -802,9 +806,112 @@ test('automatic preview survives polling, preserves rounded ties and offers a co
   assert.equal(open(panel.render()).props.disabled, false)
   repeat.resolve({ route_preview: true, retry_ms: 56000, routes: [{ route: 'lan', rtt_ms: 6 }] })
   tree = await panel.settle()
-  assert.equal(text(picker(tree)), '6 ms自动 · 局域网直连')
-  assert.equal(choices(tree).filter(b => text(b).includes('最快')).length, 1)
+  assert.equal(text(picker(tree)), '6 ms自动局域网直连')
+  assert.equal(choices(tree).filter(b => text(b).includes('推荐')).length, 1)
+  assert.doesNotMatch(text(tree), /最快/)
   assert.ok(panel.requests.every(r => ['/web/status', '/web/latency'].includes(r.path)))
+})
+
+test('automatic shows the backend pick while the menu still orders by measured RTT', async t => {
+  const opened = []
+  const survey = { route_preview: true, recommended_route: 'webrtc', retry_ms: 54000, routes: [
+    { route: 'hub', rtt_ms: 5, path_kind: 'relay' },
+    { route: 'xtcp', rtt_ms: 18, path_kind: 'direct' },
+    { route: 'webrtc', rtt_ms: 18, path_kind: 'direct', rtt_samples: 3, rtt_spread_ms: 2,
+      local_type: 'host', remote_type: 'srflx', ice_rtt_ms: 7, local_tunnel: true, local_address: 'hidden-address' },
+    { route: 'tailcat', rtt_ms: 34, path_kind: 'unknown' },
+  ] }
+  let cached
+  const panel = mount(t, ({ path, body }) => {
+    if (path === '/web/status') return status({ devices: [{ ...peer, can_ping: true, route_preview: true, ...cached }] })
+    if (path === '/web/latency') return survey
+    assert.equal(path, '/web/open')
+    opened.push(body)
+    return { entry_url: entry }
+  }, { origin: loopback })
+  panel.render()
+  await panel.settle()
+  let tree = await panel.settle()
+  assert.equal(text(picker(tree)), '18 ms自动WebRTC 直连')
+  assert.match(picker(tree).props.title, /采样 3 次 · 波动 2 ms.*host → srflx.*ICE 往返 7 ms.*隧道接口/)
+  picker(tree).props.onClick()
+  tree = panel.render()
+  assert.deepEqual(choices(tree).slice(0, 5).map(text), [
+    '自动选择直连优先', 'Hub 中继最快5 ms', 'XTCP 直连18 ms', 'WebRTC 直连推荐18 ms', 'Tailcat 未确认34 ms',
+  ])
+  assert.equal(choices(tree)[3].props.title, picker(tree).props.title)
+  assert.doesNotMatch(JSON.stringify(tree), /hidden-address/)
+  cached = survey
+  choices(tree)[0].props.onClick()
+  open(panel.render()).props.onClick()
+  tree = await panel.settle()
+  assert.equal(text(picker(tree)), '18 ms自动WebRTC 直连')
+  picker(tree).props.onClick()
+  choices(panel.render())[1].props.onClick()
+  assert.equal(text(picker(panel.render())), '5 msHub 中继')
+  open(panel.render()).props.onClick()
+  await panel.settle()
+  assert.deepEqual(opened, [{ device_id: 'peer' }, { device_id: 'peer', preferred: 'hub' }])
+})
+
+test('missing or invalid recommendations prefer confirmed direct, then unknown, then relay without inventing evidence', async t => {
+  const devices = [
+    [{ route: 'hub', rtt_ms: 3 }, { route: 'xtcp', rtt_ms: 8 }, { route: 'webrtc', rtt_ms: 12, path_kind: 'direct' }],
+    [{ route: 'frp', rtt_ms: 6 }, { route: 'webrtc', rtt_ms: 9 }, { route: 'xtcp', rtt_ms: 7, path_kind: 'hidden-kind' }],
+    [{ route: 'hub', rtt_ms: 11 }, { route: 'webrtc', rtt_ms: 8, path_kind: 'relay' }],
+    [{ route: 'webrtc', rtt_ms: 14, local_type: 'hidden-address', remote_type: 'srflx', ice_rtt_ms: 'hidden-rtt' }],
+  ].map((routes, i) => ({ ...peer, device_id: 'peer-' + i, routes, route_preview: true, can_ping: true,
+    recommended_route: i === 0 ? 'hidden-route' : 'lan' }))
+  const panel = mount(t, () => status({ devices }), { origin: loopback })
+  panel.render()
+  const tree = await panel.settle()
+  assert.deepEqual(nodes(tree, 'li').map(row => text(picker(row))), [
+    '12 ms自动WebRTC 直连', '7 ms自动XTCP 未确认', '8 ms自动WebRTC 中继', '14 ms自动WebRTC 未确认',
+  ])
+  for (const row of nodes(tree, 'li')) picker(row).props.onClick()
+  assert.doesNotMatch(JSON.stringify(panel.render()), /hidden-|最快/)
+  assert.equal(panel.requests.length, 1)
+})
+
+test('live WebRTC evidence replaces the preview even if the selected pair becomes unknown', async t => {
+  const stats = { last_route: 'webrtc', rtt_ms: 27, path_kind: 'relay', local_type: 'relay', remote_type: 'prflx',
+    ice_rtt_ms: 11, rtt_samples: 2, rtt_spread_ms: 0 }
+  const device = { ...peer, route: 'webrtc', route_preview: true, recommended_route: 'webrtc', diagnostics: stats,
+    routes: [{ route: 'webrtc', rtt_ms: 9, path_kind: 'direct', local_type: 'host', remote_type: 'srflx' },
+      { route: 'xtcp', rtt_ms: 31, path_kind: 'direct' }] }
+  const panel = mount(t, () => status({ devices: [device] }), { origin: loopback })
+  panel.render()
+  picker(await panel.settle()).props.onClick()
+  let tree = panel.render()
+  assert.equal(text(picker(tree)), '27 msWebRTC 中继')
+  assert.match(text(tree), /最近连接 WebRTC 中继.*采样 2 次 · 波动 0 ms.*relay → prflx.*ICE 往返 11 ms/)
+  assert.match(text(choices(tree)[1]), /WebRTC 中继.*27 ms/)
+  assert.equal(text(choices(tree)[2]), 'XTCP 直连推荐31 ms')
+  assert.doesNotMatch(JSON.stringify(tree), /WebRTC 直连|host → srflx/)
+  device.diagnostics = { last_route: 'webrtc', local_type: 'hidden-type', local_tunnel: 'hidden-tunnel' }
+  panel.tick()
+  tree = await panel.settle()
+  assert.equal(text(picker(tree)), '暂无数据WebRTC 未确认')
+  assert.doesNotMatch(JSON.stringify(tree), /hidden-|WebRTC 直连|WebRTC 中继|9 ms|relay → prflx/)
+  assert.ok(panel.requests.every(r => r.path === '/web/status'))
+})
+
+test('diagnostics identify measured paths, round-trip samples and spread with only safe metadata', async t => {
+  const recent = [
+    { event: 'route.measured', route: 'webrtc', path_kind: 'direct', rtt_ms: 12, rtt_samples: 3, rtt_spread_ms: 1 },
+    { event: 'route.selected', route: 'xtcp', path_kind: 'unknown', rtt_ms: 23 },
+    { event: 'route.measured', route: 'webrtc', path_kind: 'relay', rtt_ms: 30, rtt_samples: 2, rtt_spread_ms: 0 },
+    { event: 'route.measured', route: 'webrtc', path_kind: 'hidden-kind', rtt_samples: 999, rtt_spread_ms: -1,
+      local_type: 'hidden-address', remote_type: 'hidden-candidate' },
+  ]
+  const panel = mount(t, ({ path }) => path === '/web/status' ? status() : { opened: 1, failed: 0, fallback: 0, recent },
+    { origin: loopback })
+  panel.render()
+  button(await panel.settle(), '连接诊断（近 24 小时）').props.onClick()
+  const tree = await panel.settle()
+  assert.match(text(tree), /WebRTC 直连.*往返延迟 12 ms · 采样 3 次 · 波动 1 ms/)
+  assert.match(text(tree), /XTCP 未确认.*WebRTC 中继.*采样 2 次 · 波动 0 ms/)
+  assert.doesNotMatch(JSON.stringify(tree), /hidden-|999 次|波动 -1/)
 })
 
 test('cache invalidation clears stale routes and rechecks once after cooldown without looping on failure', async t => {
@@ -816,7 +923,7 @@ test('cache invalidation clears stale routes and rechecks once after cooldown wi
     return { route_preview: true, routes: [], retry_ms: 60_001 }
   }, { origin: loopback, clock: { now: () => now } })
   panel.render()
-  assert.match(text(picker(await panel.settle())), /5 ms自动 · 局域网直连/)
+  assert.match(text(picker(await panel.settle())), /5 ms自动局域网直连/)
   survey = { routes: [], retry_ms: 1200 }
   panel.tick()
   await panel.settle()
@@ -933,17 +1040,17 @@ test('active route telemetry stays live when choosing the next connection', asyn
   panel.render()
   picker(await panel.settle()).props.onClick()
   let tree = panel.render()
-  assert.equal(text(picker(tree)), '15 msiroh QUIC')
+  assert.equal(text(picker(tree)), '15 msiroh QUIC 未确认')
   assert.match(picker(tree).props['aria-label'], /已连接/)
   assert.match(text(tree), /已连接端到端加密/)
-  assert.deepEqual(choices(tree).slice(1, 3).map(text), ['Hub 中继最快10 ms', 'iroh QUIC15 ms'])
+  assert.deepEqual(choices(tree).slice(1, 3).map(text), ['Hub 中继10 ms', 'iroh QUIC 未确认推荐15 ms'])
   assert.equal(retest(tree), undefined)
   assert.match(text(tree), /下次打开 Web 时生效.*本次连接上传 100 B下载 200 B/)
   choices(tree)[1].props.onClick()
   active.diagnostics.rtt_ms = 8
   panel.tick()
   tree = await panel.settle()
-  assert.equal(text(picker(tree)), '8 msiroh QUIC')
+  assert.equal(text(picker(tree)), '8 msiroh QUIC 未确认')
   assert.ok(panel.requests.every(r => r.path === '/web/status'))
 })
 

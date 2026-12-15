@@ -65,7 +65,7 @@ function fixture(t, loginProvider = 'google', updater) {
     assert.equal(init.headers.authorization, 'Bearer ' + token)
     if (url === hub + '/api/v1/web/relay/enroll') return { ok: true, text: async () => '{"enrolled":true}' }
     if (url === hub + '/api/v1/web/presence') return { ok: true, text: async () => '{}' }
-    if (url === hub + '/api/v1/web/relay/preview') {
+    if (url === hub + '/api/v1/web/relay/preview?samples=3') {
       assert.equal(init.method, 'POST')
       assert.deepEqual(JSON.parse(init.body), { device_id: 'peer' })
       return preview(init.signal)
@@ -323,7 +323,7 @@ test('a latency-incapable peer falls back to one Hub ping, not an unverified dir
   assert.equal((await bridge.call('status')).body.devices[0].route_preview, true)
   const { body } = await bridge.call('latency', { device_id: 'peer' })
   assert.equal(body.route_preview, false)
-  assert.deepEqual(body.routes, [{ route: 'hub', rtt_ms: body.hub_rtt_ms }])
+  assert.deepEqual(body.routes, [{ route: 'hub', path_kind: 'relay', rtt_ms: body.hub_rtt_ms }])
   assert.equal((await bridge.call('status')).body.devices[0].route_preview, false)
   assert.deepEqual([previews, pings], [1, 1])
 })

@@ -111,3 +111,29 @@ test('only traffic-capable Hubs get byte deltas even around retries or a capabil
   await reporter.flush()
   assert.deepEqual(sent.at(-1).map(e => e.event), ['route.measured'])
 })
+
+test('path diagnostics omit candidate details and gracefully downgrade to the old batch schema', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'bridge-report-'))
+  t.after(() => rm(dir, { force: true, recursive: true }))
+  const batches = []
+  const reporter = createConnectionReporter(async body => { batches.push(body.events); return { ok: true } })
+  t.after(() => reporter.close())
+  const log = connectionLog(dir, undefined, reporter.add)
+  const sample = { route: 'webrtc', leaseId: 'private', rtt: 29, path_kind: 'direct',
+    rtt_spread_ms: 12, rtt_samples: 3, local_type: 'srflx', remote_type: 'host', ice_rtt_ms: 26, address: 'private' }
+  log('route.measured', sample)
+  reporter.enable(true, true, true)
+  log('route.selected', sample)
+  await reporter.flush()
+  assert.equal(batches[0][0].path_kind, 'direct')
+  assert.equal(batches[0][0].rtt_samples, 3)
+  assert.equal(batches[0][0].rtt_spread_ms, 12)
+  assert.equal(batches[0][1].path_kind, 'direct')
+  assert.equal(batches[0][1].rtt_samples, undefined)
+  log('route.measured', sample)
+  reporter.enable(true, true)
+  await reporter.flush()
+  assert.equal(batches[1][0].rtt_ms, 29)
+  assert.doesNotMatch(JSON.stringify(batches[1]), /path_kind|rtt_samples|rtt_spread_ms/)
+  assert.doesNotMatch(JSON.stringify(batches), /private|srflx|ice_rtt_ms|remote_type/)
+})

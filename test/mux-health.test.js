@@ -117,6 +117,85 @@ test('a fresh comparison can bypass cached RTT, and late PING results cannot aff
   await closed
 })
 
+test('a route check shares a heartbeat but records only the batch median or mean', { timeout: 5000 }, async t => {
+  let unstable = 0
+  const client = createMuxClient(() => carrier('host'), { onUnstable() { unstable++ } })
+  t.after(() => client.close())
+  const stream = await client.open(new AbortController().signal)
+  const acks = []
+  t.mock.method(stream.session, 'ping', callback => { acks.push(callback); return true })
+  const initial = client.measure()
+  acks.shift()(null, 20)
+  assert.equal(await initial, 20)
+
+  const heartbeat = client.measure({ fresh: true })
+  const batch = client.measure({ fresh: true, samples: 3 })
+  assert.equal(client.measure({ fresh: true, samples: 3 }), batch)
+  assert.equal(acks.length, 1)
+  for (const ms of [20, 22, 600]) {
+    assert.equal(client.latency(), 20)
+    acks.shift()(null, ms)
+    await Promise.resolve()
+  }
+  assert.deepEqual(await batch, { rtt: 22, rtt_samples: 3, rtt_spread_ms: 580 })
+  assert.equal(await heartbeat, 22)
+  assert.equal(await client.measure(), 22)
+  assert.equal(client.latency(), 22)
+
+  const slow = client.measure({ fresh: true, samples: 2 })
+  const concurrent = client.measure()
+  acks.shift()(null, 500)
+  await Promise.resolve()
+  acks.shift()(null, 521)
+  assert.deepEqual(await slow, { rtt: 510.5, rtt_samples: 2, rtt_spread_ms: 21 })
+  assert.equal(await concurrent, 510.5)
+  assert.equal(client.latency(), 510.5)
+  assert.equal(unstable, 0)
+  assert.equal(acks.length, 0)
+})
+
+test('a batch timeout discards partial samples and ignores the late ACK', { timeout: 5000 }, async t => {
+  let unstable = 0, pings = 0, ack
+  const client = createMuxClient(() => carrier('host'), { onUnstable() { unstable++ } })
+  t.after(() => client.close())
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const stream = await client.open(new AbortController().signal)
+  t.mock.method(stream.session, 'ping', callback => { pings++; ack = callback; return true })
+  const batch = client.measure({ fresh: true, samples: 3 })
+  ack(null, 24)
+  await Promise.resolve()
+  assert.equal(pings, 2)
+  t.mock.timers.tick(3000)
+  assert.equal(await batch, undefined)
+  assert.equal(unstable, 1)
+  ack(null, 25)
+  await Promise.resolve()
+  assert.equal(client.latency(), undefined)
+  assert.equal(pings, 2)
+  assert.equal(unstable, 1)
+})
+
+test('retiring a carrier cancels a batch and its shared heartbeat without raising an alarm', { timeout: 5000 }, async t => {
+  let unstable = 0, pings = 0, ack
+  const client = createMuxClient(() => carrier('old'), { onUnstable() { unstable++ } })
+  t.after(() => client.close())
+  const stream = await client.open(new AbortController().signal)
+  t.mock.method(stream.session, 'ping', callback => { pings++; ack = callback; return true })
+  const batch = client.measure({ fresh: true, samples: 3 })
+  const heartbeat = client.measure()
+  ack(null, 24)
+  await Promise.resolve()
+  assert.equal(pings, 2)
+  assert.equal(client.replace(carrier('new')), true)
+  assert.equal(await batch, undefined)
+  assert.equal(await heartbeat, undefined)
+  ack(null, 25)
+  await Promise.resolve()
+  assert.equal(pings, 2)
+  assert.equal(client.latency(), undefined)
+  assert.equal(unstable, 0)
+})
+
 test('heartbeats share measurements, respect the minute boundary and report sustained spikes or timeout', { timeout: 5000 }, async t => {
   let now = 0, unstable = 0, pings = 0, delay = 40
   const client = createMuxClient(() => carrier('host'), { onUnstable() { unstable++ } })

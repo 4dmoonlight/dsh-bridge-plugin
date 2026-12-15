@@ -23,7 +23,7 @@ func tailcatStream(ctx context.Context, offer string, messages <-chan signal, ti
 		if err != nil {
 			return err
 		}
-		return forward(conn, input, timer)
+		return forward(conn, input, timer, pathInfo{})
 	}
 
 	// An empty allowlist means "allow everybody". Restrict it to a throwaway
@@ -52,5 +52,5 @@ func tailcatStream(ctx context.Context, offer string, messages <-chan signal, ti
 	if err != nil {
 		return err
 	}
-	return forward(conn, input, timer)
+	return forward(conn, input, timer, pathInfo{})
 }

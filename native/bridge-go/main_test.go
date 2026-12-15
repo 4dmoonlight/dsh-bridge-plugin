@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/webrtc/v4"
 	"tailscale.com/derp/derpserver"
 	"tailscale.com/net/stun/stuntest"
 	"tailscale.com/tailcfg"
@@ -113,8 +114,17 @@ func TestTransports(t *testing.T) {
 			io.WriteString(host.in, "{}\n")
 			json.NewEncoder(viewer.in).Encode(host.read(t))
 			json.NewEncoder(host.in).Encode(viewer.read(t))
-			if !host.read(t).Ready || !viewer.read(t).Ready {
-				t.Fatal("missing ready frame")
+			for _, frame := range []signal{host.read(t), viewer.read(t)} {
+				if !frame.Ready {
+					t.Fatal("missing ready frame")
+				}
+				if route == "webrtc" {
+					if frame.PathKind != "direct" || frame.LocalType != "host" || frame.RemoteType != "host" {
+						t.Fatalf("unexpected loopback ICE pair: %+v", frame.pathInfo)
+					}
+				} else if frame.pathInfo != (pathInfo{}) {
+					t.Fatal("non-WebRTC helper reported ICE evidence")
+				}
 			}
 			for _, pair := range [][2]helper{{viewer, host}, {host, viewer}} {
 				payload := bytes.Repeat([]byte{1, 0, '\n', 255}, 256*1024)
@@ -132,6 +142,37 @@ func TestTransports(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSelectedICEPath(t *testing.T) {
+	candidate := func(kind webrtc.ICECandidateType) *webrtc.ICECandidate {
+		return &webrtc.ICECandidate{Typ: kind, Address: "192.0.2.7", RelatedAddress: "192.0.2.8", Port: 12345}
+	}
+	host, relay := candidate(webrtc.ICECandidateTypeHost), candidate(webrtc.ICECandidateTypeRelay)
+	for _, tc := range []struct {
+		local, remote *webrtc.ICECandidate
+		kind          string
+	}{
+		{host, candidate(webrtc.ICECandidateTypeSrflx), "direct"},
+		{candidate(webrtc.ICECandidateTypePrflx), host, "direct"},
+		{relay, host, "relay"},
+		{host, relay, "relay"},
+		{relay, nil, "relay"},
+		{nil, host, "unknown"},
+		{host, candidate(webrtc.ICECandidateTypeUnknown), "unknown"},
+	} {
+		path := classifyPair(&webrtc.ICECandidatePair{Local: tc.local, Remote: tc.remote})
+		if path.PathKind != tc.kind {
+			t.Fatalf("got %+v, expected %s", path, tc.kind)
+		}
+		ready, err := json.Marshal(signal{Ready: true, pathInfo: path})
+		if err != nil || bytes.Contains(ready, []byte("192.0.2.")) || bytes.Contains(ready, []byte("12345")) {
+			t.Fatal("ICE ready frame must omit endpoint details")
+		}
+	}
+	if classifyPair(nil).PathKind != "unknown" {
+		t.Fatal("a missing pair must not assert direct connectivity")
 	}
 }
 

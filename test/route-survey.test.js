@@ -17,13 +17,14 @@ test('one survey ranks raw RTTs before rounding, shares the winner and strictly 
   scan.finish()
   await pending
   assert.deepEqual(survey.snapshot(), {
-    route_preview: true, retry_ms: 52001, hub_rtt_ms: 57,
-    routes: [{ route: 'iroh', rtt_ms: 1 }, { route: 'lan', rtt_ms: 1 }, { route: 'hub', rtt_ms: 57 }],
+    route_preview: true, retry_ms: 52001, hub_rtt_ms: 57, recommended_route: 'lan',
+    routes: [{ route: 'iroh', rtt_ms: 1, path_kind: 'unknown' },
+      { route: 'lan', rtt_ms: 1, path_kind: 'direct' }, { route: 'hub', rtt_ms: 57, path_kind: 'relay' }],
   })
   now = 60000
   assert.equal(survey.begin(), undefined)
   assert.equal(survey.begin(true), undefined)
-  assert.equal(survey.winner().route, 'iroh')
+  assert.equal(survey.winner().route, 'lan')
   now++
   assert.equal(survey.winner(), undefined)
   assert.equal(survey.snapshot().retry_ms, 0)
@@ -62,4 +63,22 @@ test('invalidation cancels pending measurements, drops late results and preserve
   next.onMeasure('hub', 9)
   next.finish()
   assert.equal(survey.winner().route, 'hub')
+})
+
+test('the latency list stays ordered while the cached recommendation favors direct paths', () => {
+  const survey = createRouteSurvey(() => 0)
+  const scan = survey.begin()
+  scan.onMeasure('hub', 17)
+  scan.onMeasure('frp', 14)
+  scan.onMeasure('webrtc', 20, { path_kind: 'direct', local_type: 'srflx', remote_type: 'srflx',
+    private_address: 'not-public', ice_rtt_ms: 25, rtt_samples: 3, rtt_spread_ms: 11 })
+  scan.onMeasure('xtcp', 24, { path_kind: 'direct' })
+  scan.finish()
+  const snapshot = survey.snapshot()
+  assert.deepEqual(snapshot.routes.map(p => p.route), ['frp', 'hub', 'webrtc', 'xtcp'])
+  assert.equal(snapshot.recommended_route, 'webrtc')
+  assert.equal(survey.winner().route, 'webrtc')
+  assert.deepEqual(survey.ranked().map(p => p.route), ['webrtc', 'xtcp', 'frp', 'hub'])
+  assert.ok(!JSON.stringify(snapshot).includes('not-public'))
+  assert.equal(survey.winner().ice_rtt_ms, 25)
 })
