@@ -75,6 +75,8 @@ WebRTC 以数据通道打开时最终选中的 ICE 候选对为准。任一端�
 
 手动指定中继 Hub 后，正式连接只拨这条线路。手动指定其他线路时，失败后仍可回退到中继。局域网和 IPv6 仅在加密协商期间临时监听本机地址，防火墙阻止入站时会继续尝试其他方式。
 
+macOS 访问端也可通过公司 VPN 使用「局域网直连」。如果已配对设备提供的私网地址不在本机直连子网内，插件会查询系统路由。只有目标主机或私网网段有明确的 VPN 路由时，才会绑定对应隧道的私网地址发起 TCP 连接。仅有默认路由时会跳过该地址。连接 VPN 后可在设备的线路菜单中重新测速。WebRTC 诊断也可识别 `ppp0` 等 PPP 隧道接口。
+
 macOS 发布包从同一 GitHub Release 下载 arm64 网络组件，校验包内 SHA-256 后运行。以源码软链安装时，在两台 Mac 的仓库中执行 `npm run build:transports`，需要 Go 1.27.1+ 和最新稳定版 Rust。生成的 `.build/bridge-go` 用于 Tailcat 和 WebRTC，`.build/bridge-iroh` 用于 iroh。可用 `DSH_BRIDGE_GO_BIN` 和 `DSH_BRIDGE_IROH_BIN` 指定可信的本机可执行文件绝对路径。缺少组件时相应线路会跳过。XTCP 和 STCP 复用独立的 frpc 组件。
 
 Tailcat 默认通过公共 DERP 协调并尝试升级到 UDP 直连，可设置 `DSH_BRIDGE_DERP_MAP_URL`。WebRTC 默认使用 Google STUN，可通过 `DSH_BRIDGE_ICE_SERVERS` 传入 ICE 服务器 JSON 数组配置自有 STUN/TURN。iroh 默认启用 n0 中继，可用 `DSH_BRIDGE_IROH_RELAY=off` 仅使用直接地址。公共协调和中继服务可以看到网络端点，插件之间的数据仍受固定证书的双向 TLS 保护。

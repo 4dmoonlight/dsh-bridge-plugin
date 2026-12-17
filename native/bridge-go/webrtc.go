@@ -135,14 +135,19 @@ func selectedPath(transport *webrtc.ICETransport) pathInfo {
 	return path
 }
 
+func isTunnelInterface(name string) bool {
+	return strings.HasPrefix(name, "utun") || strings.HasPrefix(name, "tun") ||
+		strings.HasPrefix(name, "wg") || strings.HasPrefix(name, "tailscale") ||
+		strings.HasPrefix(name, "ppp")
+}
+
 // A match is positive evidence only. A default tunnel or a tunnel on the
 // other peer can still carry the packets when there is no local match.
 func matchesTunnel(address, related string) bool {
 	local, base := net.ParseIP(address), net.ParseIP(related)
 	interfaces, _ := net.Interfaces()
 	for _, iface := range interfaces {
-		if !strings.HasPrefix(iface.Name, "utun") && !strings.HasPrefix(iface.Name, "tun") &&
-			!strings.HasPrefix(iface.Name, "wg") && !strings.HasPrefix(iface.Name, "tailscale") {
+		if !isTunnelInterface(iface.Name) {
 			continue
 		}
 		addrs, _ := iface.Addrs()

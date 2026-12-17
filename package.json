@@ -1,6 +1,6 @@
 {
   "name": "dsh-cross-device",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "description": "发现同账号设备，按实测延迟选择线路并打开原版 DSH Web",
   "license": "MIT",
   "type": "module",

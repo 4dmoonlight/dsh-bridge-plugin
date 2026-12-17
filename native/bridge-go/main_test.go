@@ -145,6 +145,19 @@ func TestTransports(t *testing.T) {
 	}
 }
 
+func TestTunnelInterfaces(t *testing.T) {
+	for _, name := range []string{"ppp0", "ppp12", "utun3", "tun0", "wg0", "tailscale0"} {
+		if !isTunnelInterface(name) {
+			t.Errorf("missed tunnel %s", name)
+		}
+	}
+	for _, name := range []string{"en0", "lo0", "eth0", "bridge0"} {
+		if isTunnelInterface(name) {
+			t.Errorf("misclassified %s as a tunnel", name)
+		}
+	}
+}
+
 func TestSelectedICEPath(t *testing.T) {
 	candidate := func(kind webrtc.ICECandidateType) *webrtc.ICECandidate {
 		return &webrtc.ICECandidate{Typ: kind, Address: "192.0.2.7", RelatedAddress: "192.0.2.8", Port: 12345}

@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { createRelayCertificate } from '../lib/relay-transport.js'
 import { createPairedHost, dialPaired } from '../lib/paired-transport.js'
 import { createMuxClient } from '../lib/relay-mux.js'
-import { addresses, localSource, pairedRoutes } from '../lib/peer-paths.js'
+import { addresses, dialTargets, localSource, pairedRoutes } from '../lib/peer-paths.js'
 import { frpRoutes } from '../lib/stcp.js'
 import { isLanAddress, readBytes } from '../lib/lan-offer.js'
 
@@ -41,6 +41,60 @@ test('direct endpoints exclude tunnel interfaces, loopback, external private sub
   for (const address of ['::1', 'fd01::5', 'fe80::2%en0', '::ffff:127.0.0.1', '2001:db8::2']) {
     assert.equal(localSource('ipv6', address, ipv6), undefined)
   }
+})
+
+const vpnInterfaces = {
+  en0: [{ address: '192.168.1.5', cidr: '192.168.1.5/24' }],
+  utun3: [{ address: '10.8.0.1', cidr: '10.8.0.1/32' }, { address: 'fd10::1', cidr: 'fd10::1/64' }],
+  ppp0: [{ address: '172.22.4.7', cidr: '172.22.4.7/23' }],
+}
+const remote = { address: '192.168.44.8', port: 43210 }
+const routeOutput = (name, destination = remote.address, flags = 'UP,HOST,DONE,STATIC') =>
+  `destination: ${destination}\n  interface: ${name}\n      flags: <${flags}>\n`
+
+test('LAN keeps on-link candidates and binds routed peers to the selected VPN interface', async () => {
+  const signal = new AbortController().signal
+  const calls = []
+  const targets = await dialTargets('lan', [
+    { address: '192.168.1.20', port: 1234 }, remote, { address: 'fd20::4', port: 5678 },
+  ], signal, vpnInterfaces, (address, received) => {
+    assert.equal(received, signal)
+    calls.push(address)
+    return address === remote.address ? routeOutput('ppp0') : routeOutput('utun3', 'fd20::', 'UP,DONE,STATIC')
+  })
+  assert.deepEqual(calls, [remote.address, 'fd20::4'])
+  assert.deepEqual(targets, [
+    { host: '192.168.1.20', port: 1234, localAddress: '192.168.1.5' },
+    { host: remote.address, port: remote.port, localAddress: '172.22.4.7' },
+    { host: 'fd20::4', port: 5678, localAddress: 'fd10::1' },
+  ])
+})
+
+test('LAN rejects default routes, non-VPN gateways, missing interfaces and failed lookups', async () => {
+  const signal = new AbortController().signal
+  const resolve = lookup => dialTargets('lan', [remote], signal, vpnInterfaces, lookup)
+  for (const output of ['', routeOutput('ppp0', 'default'), routeOutput('ppp0', '0.0.0.0'),
+    routeOutput('en0'), routeOutput('ppp1'), routeOutput('ppp0', '192.168.44.0', 'UP,REJECT'),
+    routeOutput('ppp0', '192.168.44.0', 'UP,BLACKHOLE')]) {
+    assert.deepEqual(await resolve(() => output), [])
+  }
+  assert.deepEqual(await resolve(() => { throw Error('timeout') }), [])
+  const controller = new AbortController()
+  await assert.rejects(dialTargets('lan', [remote], controller.signal, vpnInterfaces, () => {
+    controller.abort()
+    throw Error('cancelled')
+  }), { name: 'AbortError' })
+})
+
+test('VPN lookups are limited to valid paired LAN endpoints', async () => {
+  let calls = 0
+  const resolve = (route, endpoints) => dialTargets(route, endpoints, new AbortController().signal, vpnInterfaces,
+    () => { calls++; return routeOutput('ppp0') })
+  assert.deepEqual(await resolve('lan', [{ ...remote, port: 0 }, { ...remote, address: '127.0.0.1' },
+    { ...remote, address: '203.0.113.5' }, { ...remote, address: 'localhost' }]), [])
+  assert.deepEqual(await resolve('ipv6', [remote]), [])
+  await assert.rejects(resolve('lan', Array(5).fill(remote)), /negotiation/)
+  assert.equal(calls, 0)
 })
 
 test('XTCP and STCP use independent names, secrets and loopback ports', () => {
