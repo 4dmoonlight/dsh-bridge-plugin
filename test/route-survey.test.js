@@ -83,6 +83,35 @@ test('the latency list stays ordered while the cached recommendation favors dire
   assert.equal(survey.winner().ice_rtt_ms, 25)
 })
 
+test('recommendations use stability and keep direct WebRTC as a close LAN backup', () => {
+  const direct = { path_kind: 'direct', local_type: 'host', remote_type: 'host', rtt_samples: 3 }
+  function compare(lanSpread) {
+    const survey = createRouteSurvey(() => 0)
+    const scan = survey.begin()
+    scan.onMeasure('hub', 1)
+    scan.onMeasure('ipv6', 5, { rtt_samples: 3, rtt_spread_ms: 4 })
+    scan.onMeasure('webrtc', 7, { ...direct, rtt_spread_ms: 0 })
+    scan.onMeasure('lan', 12, { rtt_samples: 3, rtt_spread_ms: lanSpread })
+    scan.finish()
+    return survey
+  }
+  const close = compare(16)
+  assert.deepEqual(close.ranked().map(p => p.route), ['lan', 'webrtc', 'ipv6', 'hub'])
+  assert.deepEqual(close.snapshot().routes.map(p => p.rtt_ms), [1, 5, 7, 12])
+  assert.equal(close.winner().rtt_ms, 12)
+  assert.equal(compare(100).winner().route, 'webrtc')
+})
+
+test('one extreme spike has a bounded effect and TURN never receives the direct WebRTC preference', () => {
+  const survey = createRouteSurvey(() => 0)
+  const scan = survey.begin()
+  scan.onMeasure('webrtc', 4, { path_kind: 'relay', local_type: 'host', remote_type: 'relay' })
+  scan.onMeasure('lan', 6, { rtt_samples: 3, rtt_spread_ms: 5000 })
+  scan.onMeasure('ipv6', 70)
+  scan.finish()
+  assert.deepEqual(survey.ranked().map(p => p.route), ['lan', 'ipv6', 'webrtc'])
+})
+
 test('a survey exposes only safe reasons for unmeasured routes, cleared on the next scan', () => {
   let now = 0
   const survey = createRouteSurvey(() => now)

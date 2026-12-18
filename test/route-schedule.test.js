@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate as settle } from 'node:timers/promises'
 import { createRouteSchedule } from '../lib/route-schedule.js'
+import { chooseLivePath } from '../lib/route-policy.js'
 
 function setup(t, check = () => {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 })
@@ -90,6 +91,25 @@ test('long checks keep the next ten-minute deadline anchored to their start', as
   assert.deepEqual(starts, [600_000])
   tick(1)
   assert.deepEqual(starts, [600_000, 1_200_000])
+})
+
+test('a qualifying change gets a second independent check after the minimum gap', async t => {
+  const selected = []
+  const ranked = [
+    { route: 'lan', path_kind: 'direct', rtt: 8 },
+    { route: 'webrtc', path_kind: 'direct', rtt: 108, active: true },
+  ]
+  const schedule = setup(t, () => selected.push(chooseLivePath(ranked, carrier).route))
+  const carrier = { recheck: schedule.unstable }
+  schedule.claim()
+  schedule.tick(600_000)
+  await settle()
+  schedule.tick(60_000)
+  assert.deepEqual(selected, ['webrtc'])
+  schedule.tick(1)
+  await settle()
+  assert.deepEqual(selected, ['webrtc', 'lan'])
+  assert.deepEqual(schedule.starts, [600_000, 660_001])
 })
 
 test('closing a view cancels queued checks and ignores future requests', t => {

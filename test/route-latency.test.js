@@ -12,18 +12,17 @@ import { pairedRoutes } from '../lib/peer-paths.js'
 import { createMuxClient } from '../lib/relay-mux.js'
 import { readBytes } from '../lib/lan-offer.js'
 
-test('rank by RTT, ignoring startup cost and cancelling hung or slower candidates', async () => {
+test('initial ranking ignores startup cost and cancels hung or slower candidates', async () => {
   const failures = [], signals = new Map()
   const winner = await fastestCarrier({
     signal: new AbortController().signal, routes: ['hub', 'lan', 'frp', 'xtcp'], timeout: 80,
-    current: { route: 'hub', measure: async () => 55 },
     async prepare(route, signal) {
       signals.set(route, signal)
       if (route === 'xtcp') return new Promise(() => {})
       if (route === 'lan') await wait(10)
       return { route }
     },
-    measure: async socket => socket.route === 'lan' ? 4 : 41,
+    measure: async socket => ({ lan: 4, hub: 55, frp: 41 })[socket.route],
     onFailure: route => failures.push(route), onMeasure() {},
   })
   assert.equal(winner.route, 'lan')
@@ -31,6 +30,7 @@ test('rank by RTT, ignoring startup cost and cancelling hung or slower candidate
   assert.deepEqual(failures, ['xtcp'])
   assert.equal(signals.get('xtcp').aborted, true)
   assert.equal(signals.get('frp').aborted, true)
+  assert.equal(signals.get('hub').aborted, true)
   assert.equal(signals.get('lan').aborted, false)
 })
 
@@ -46,6 +46,67 @@ test('a failed or tied challenger leaves the current carrier in place', async ()
   })
   assert.equal(winner.route, 'hub')
   assert.equal(winner.socket, undefined)
+})
+
+const directIce = { path_kind: 'direct', local_type: 'host', remote_type: 'host' }
+
+test('live comparisons require the same winner twice, using the raw 100 ms boundary', async () => {
+  let rechecks = 0, delay = 104.99
+  const current = { route: 'webrtc', pathInfo: directIce, recheck() { rechecks++ },
+    measure: async () => ({ rtt: delay, rtt_samples: 3, rtt_spread_ms: 400 }) }
+  const trial = async (route = 'lan') => {
+    let pending
+    const result = await fastestCarrier({
+      routes: ['webrtc', route], signal: new AbortController().signal, current,
+      async prepare(name, signal) { pending = signal; return { route: name } },
+      measure: async () => ({ rtt: 5, rtt_samples: 3, rtt_spread_ms: 1 }),
+      onFailure: assert.fail,
+    })
+    assert.equal(pending.aborted, result.socket === undefined)
+    return result.route
+  }
+  assert.equal(await trial(), 'webrtc')
+  assert.equal(rechecks, 0)
+  delay = 105
+  assert.equal(await trial(), 'webrtc')
+  assert.equal(rechecks, 1)
+  delay = 104.99
+  assert.equal(await trial(), 'webrtc')
+  delay = 105
+  assert.equal(await trial(), 'webrtc')
+  assert.equal(await trial('ipv6'), 'webrtc')
+  assert.equal(await trial(), 'webrtc')
+  assert.equal(await trial(), 'lan')
+  assert.equal(rechecks, 4)
+  assert.equal(current.pendingSwitch, undefined)
+})
+
+test('a missing active reading resets confirmation without admitting a challenger', async () => {
+  let delay = 175
+  const current = { route: 'lan', measure: async () => delay }
+  const check = () => fastestCarrier({
+    routes: ['webrtc', 'lan'], signal: new AbortController().signal, current,
+    prepare: async () => ({ pathInfo: directIce }), measure: async () => 7, onFailure() {},
+  })
+  assert.equal((await check()).route, 'lan')
+  delay = undefined
+  assert.equal(await check(), undefined)
+  delay = 175
+  assert.equal((await check()).route, 'lan')
+  assert.equal((await check()).route, 'webrtc')
+})
+
+test('live ranking includes spread, prefers nearby LAN and retains raw RTTs', async () => {
+  const select = spread => fastestCarrier({
+    signal: new AbortController().signal, routes: ['webrtc', 'lan'],
+    prepare: async route => ({ route, pathInfo: directIce }),
+    measure: async ({ route }) => route === 'lan'
+      ? { rtt: 12, rtt_samples: 3, rtt_spread_ms: spread }
+      : { rtt: 5, rtt_samples: 3, rtt_spread_ms: 0 },
+    onFailure: assert.fail,
+  })
+  assert.equal((await select(12)).rtt, 12)
+  assert.equal((await select(13)).route, 'webrtc')
 })
 
 const nativeRoutes = (process.env.DSH_BRIDGE_TEST_PATHS || '').split(',').filter(Boolean)
@@ -95,22 +156,19 @@ async function pairedFixture(t, { preview = false, legacy = false } = {}) {
   return { options, events, received, transports, measured, target, stop, history, lease }
 }
 
-test('pinned paths including XTCP and Hub are measured separately, switching drains old streams', { timeout: 18000 }, async t => {
+test('a missed heartbeat keeps live streams and a confirmed switch drains them', { timeout: 18000 }, async t => {
   const { options, events, received, measured: samples, target, stop, history, lease } = await pairedFixture(t)
-  const dial = (signal, current) => dialPaired({ ...options, signal, current })
+  const dial = (signal, current) => dialPaired({ ...options, signal, current,
+    preferred: current ? undefined : 'hub',
+    relay: (s, probe) => { if (probe) throw Error('no_address'); return options.relay(s) },
+    xtcp: s => Object.assign(options.xtcp(s), { pathInfo: { path_kind: 'direct' } }),
+  })
   const mux = createMuxClient(dial)
   t.after(() => mux.close())
   await mux.ready()
-  const measured = events.filter(e => e.event === 'route.measured')
-  for (const route of ['hub', 'frp', 'xtcp']) {
-    assert.ok(measured.some(e => e.route === route), JSON.stringify(events))
-  }
-  const direct = measured.filter(e => e.path_kind === 'direct')
-  const unknown = measured.filter(e => e.path_kind === 'unknown')
-  const eligible = direct.length ? direct : unknown.length ? unknown : measured
-  assert.equal(history.rtt, Math.min(...eligible.map(e => e.rtt)))
   assert.equal(events.filter(e => e.event === 'carrier.accept').length, 1)
   const old = history.lastRoute
+  assert.equal(old, 'hub')
   const first = await mux.open(stop.signal)
   const echo = async stream => {
     stream.write('alive')
@@ -118,7 +176,19 @@ test('pinned paths including XTCP and Hub are measured separately, switching dra
   }
   await echo(first)
   assert.ok(Number.isFinite(await mux.measure({ fresh: true })))
-  await dial(stop.signal, { route: old, measure: async () => { throw Error('timeout') }, replace: mux.replace })
+  const current = { route: old, measure: async () => { throw Error('timeout') }, replace: mux.replace }
+  await dial(stop.signal, current)
+  assert.equal(history.lastRoute, old)
+  await echo(first)
+  current.measure = async () => 400
+  await dial(stop.signal, current)
+  assert.equal(events.filter(e => e.event === 'carrier.accept').length, 1)
+  assert.equal(history.lastRoute, old)
+  await echo(first)
+  await dial(stop.signal, current)
+  for (const route of ['hub', 'frp', 'xtcp']) {
+    assert.ok(samples.some(([name]) => name === route))
+  }
   assert.deepEqual(samples, events.filter(e => e.event === 'route.measured').map(e => [e.route, e.rtt]))
   assert.ok(events.some(e => e.event === 'route.failed' && e.route === old))
   assert.notEqual(history.lastRoute, old)
@@ -241,6 +311,16 @@ test('a cached XTCP winner keeps priority through slow startup without another c
   assert.deepEqual(events.filter(e => e.event === 'carrier.accept').map(e => e.route), ['xtcp'])
 })
 
+test('a lost LAN connection can retry WebRTC before Hub even without a cached survey', async t => {
+  const { options, events, history } = await pairedFixture(t)
+  const socket = await dialPaired({ ...options, reuse: 'lan',
+    relay: (s, probe) => { if (probe) throw Error('no_address'); return options.relay(s) },
+  })
+  t.after(() => socket.destroy())
+  assert.deepEqual(events.filter(e => e.event === 'route.start').map(e => e.route), ['lan', 'webrtc', 'hub'])
+  assert.equal(history.lastRoute, 'hub')
+})
+
 for (const hang of [false, true]) {
   test(`a cached route falls back to Hub on ${hang ? 'timeout' : 'immediate failure'} without a second scan`, async t => {
     const { options, events, history, measured } = await pairedFixture(t)
@@ -262,7 +342,7 @@ for (const hang of [false, true]) {
   })
 }
 
-test('automatic comparisons prefer verified traversal to faster relays, including when already on Hub', async () => {
+test('a verified direct path cannot displace a faster live Hub connection', async () => {
   const kinds = new Map()
   const choice = await fastestCarrier({
     signal: new AbortController().signal, routes: ['webrtc', 'hub', 'xtcp', 'frp', 'tailcat'],
@@ -276,7 +356,8 @@ test('automatic comparisons prefer verified traversal to faster relays, includin
     onFailure() { assert.fail('unexpected failure') },
     onMeasure(route, ms, info) { kinds.set(route, info.path_kind) },
   })
-  assert.equal(choice.route, 'xtcp')
+  assert.equal(choice.route, 'hub')
+  assert.equal(choice.socket, undefined)
   assert.equal(kinds.get('webrtc'), 'relay')
   assert.equal(kinds.get('xtcp'), 'direct')
   assert.equal(kinds.get('tailcat'), 'unknown')
@@ -323,19 +404,25 @@ test('three echoes reject a single spike while preserving two-echo compatibility
   await assert.rejects(sampleLatency(3, i => i === 2 ? undefined : 20), /timeout/)
 })
 
-test('an active TURN channel can return to direct WebRTC on fresh ICE negotiation', async () => {
+test('a fresh ICE pair must also confirm the full gain before replacing TURN', async () => {
   const samples = []
   const direct = { pathInfo: { path_kind: 'direct', local_type: 'host', remote_type: 'srflx' } }
-  const winner = await fastestCarrier({
+  let rtt = 20
+  const current = { route: 'webrtc', measure: async () => rtt,
+    pathInfo: { path_kind: 'relay', local_type: 'relay', remote_type: 'host' } }
+  const check = () => fastestCarrier({
     routes: ['webrtc'], signal: new AbortController().signal,
-    current: { route: 'webrtc', measure: async () => 20,
-      pathInfo: { path_kind: 'relay', local_type: 'relay', remote_type: 'host' } },
+    current,
     prepare: async () => direct, measure: async () => 25,
     onMeasure: (route, rtt, info) => samples.push([route, rtt, info.path_kind]),
     onFailure: assert.fail,
   })
-  assert.equal(winner.socket, direct)
-  assert.deepEqual(samples, [['webrtc', 25, 'direct']])
+  assert.equal((await check()).socket, undefined)
+  assert.equal(current.pendingSwitch, undefined)
+  rtt = 125
+  assert.equal((await check()).socket, undefined)
+  assert.equal((await check()).socket, direct)
+  assert.deepEqual(samples, Array(3).fill(['webrtc', 25, 'direct']))
 })
 
 test('a cached direct timeout still allows the next ranked route before Hub', async t => {
@@ -354,11 +441,12 @@ test('a cached direct timeout still allows the next ranked route before Hub', as
   assert.deepEqual(events.filter(e => e.event === 'route.start').map(e => e.route), ['xtcp', 'frp'])
 })
 
-test('degraded cached traversal cannot replace a working direct connection', async t => {
+test('a cached comparison never dials or replaces a working connection', async t => {
   const { options, events } = await pairedFixture(t)
-  const ranking = [{ route: 'xtcp', path_kind: 'direct', rtt: 50 }]
+  const ranking = [{ route: 'xtcp', path_kind: 'direct', rtt: 50 }, { route: 'lan', path_kind: 'direct', rtt: 400 }]
   const result = await dialPaired({ ...options, reuse: 'xtcp', ranking,
     current: { route: 'lan', pathInfo: { path_kind: 'direct' }, replace: assert.fail } })
   assert.equal(result, undefined)
+  assert.equal(events.some(e => e.event === 'route.start'), false)
   assert.equal(events.some(e => e.event === 'carrier.accept'), false)
 })
